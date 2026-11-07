@@ -18,34 +18,27 @@
 
 #include <stdbool.h>
 
-#include "lvgl.h"
+#include "buddy_ui.h"
 
 /*
- * The app drawer: swipe up from Muse for a watch-style grid of round icons.
- * An app is one entry in APPS (muse_drawer.c) with a build function that fills
- * a full-screen page; the page is deleted when it closes, so only the open app
- * holds RAM. Runs in the LVGL task.
+ * The app drawer: swipe up from Muse for a watch-style honeycomb of icons. An
+ * app is one entry in APPS (muse_apps.c): build() fills a page that's freed when
+ * it closes, so only the open app holds RAM. Runs in the LVGL task.
  */
 typedef struct {
     const char *name;
     const char *icon;       /* an LV_SYMBOL_* */
-    uint32_t color;         /* the icon's disc */
-    /* Fills the page; NULL for an app that only navigates (open_only). */
+    uint32_t color;         /* the icon's plate */
     void (*build)(lv_obj_t *page);
-    void (*tick)(void);     /* about twice a second while open; may be NULL */
+    void (*tick)(void);     /* twice a second while open; may be NULL */
     void (*close)(void);    /* before the page goes; may be NULL */
-    void (*open_only)(void);
+    void (*open_only)(void);/* navigates instead of opening a page */
 } muse_app_t;
 
 void muse_drawer_build(lv_obj_t *tile);
-void muse_drawer_rebuild(void);     /* after the theme changes */
+void muse_drawer_rebuild(void);
 void muse_drawer_tick(void);
-bool muse_drawer_in_app(void);      /* the tileview must not steal swipes */
+bool muse_drawer_in_app(void);
 void muse_drawer_close_app(void);
-
-/* For apps: a page title, and a label in the theme's font. */
-lv_obj_t *muse_app_title(lv_obj_t *page, const char *title);
-lv_obj_t *muse_app_label(lv_obj_t *parent, int px, uint32_t color, const char *text);
-/* A scrolling column inside the round panel, below the title. */
-lv_obj_t *muse_app_list(lv_obj_t *page);
-lv_obj_t *muse_app_row(lv_obj_t *list, const char *text, const char *value, lv_event_cb_t cb, void *arg);
+void muse_drawer_open(const muse_app_t *app);
+void muse_drawer_open_named(const char *name);

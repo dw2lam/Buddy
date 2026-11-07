@@ -6,6 +6,7 @@
 
 #include "buddy_geo.h"
 #include "buddy_nmea.h"
+#include "buddy_track.h"
 
 static int feed(buddy_nmea_t *p, const char *s, buddy_gps_fix_t *fix)
 {
@@ -80,6 +81,51 @@ int main(void)
     NEAR(buddy_geo_bearing_deg(43.6532, -79.3832, 45.5019, -73.5674), 65, 3);
     NEAR(buddy_geo_distance_m(10, 10, 10, 10), 0, 1e-6);
     NEAR(buddy_geo_bearing_deg(0, 0, -1, 0), 180, 1e-6);
+
+    /* Breadcrumbs: walk north about 500 m, then back. */
+    static buddy_point_t pts[64];
+    buddy_track_t t;
+    buddy_track_init(&t, pts, 64);
+    double lat0 = 43.4723, lon0 = -80.5449, step = 0.00009;   /* about 10 m */
+    assert(buddy_track_add(&t, lat0, lon0));
+    assert(!buddy_track_add(&t, lat0 + 0.00001, lon0));       /* under 8 m: dropped */
+    for (int i = 1; i <= 50; i++) {
+        assert(buddy_track_add(&t, lat0 + i * step, lon0));
+    }
+    assert(t.count == 51);
+    NEAR(t.length_m, 500, 15);
+
+    buddy_track_back_start(&t);
+    buddy_track_step_t st;
+    double here = lat0 + 50 * step;
+    buddy_track_back(&t, here, lon0, &st);
+    assert(!st.arrived);
+    NEAR(st.bearing_deg, 180, 2);                             /* south, the way we came */
+    NEAR(st.remaining_m, 500, 25);
+    int steps = 0;
+    while (!st.arrived && steps++ < 200) {
+        here -= step / 2;
+        buddy_track_back(&t, here, lon0, &st);
+    }
+    assert(st.arrived && steps < 120);
+
+    /* A shortcut to near the start skips the crumbs between. */
+    buddy_track_back_start(&t);
+    buddy_track_back(&t, lat0 + step, lon0, &st);
+    assert(st.arrived || st.remaining_m < 25);
+
+    /* A full track thins instead of stopping. */
+    buddy_track_init(&t, pts, 64);
+    for (int i = 0; i < 500; i++) {
+        buddy_track_add(&t, lat0 + i * step, lon0);
+    }
+    assert(t.count <= 64 && t.count > 20);
+    NEAR(t.points[0].lat, lat0, 1e-4);
+
+    /* Empty: nothing to walk to. */
+    buddy_track_clear(&t);
+    buddy_track_back(&t, lat0, lon0, &st);
+    assert(st.arrived);
 
     puts("buddy_gps: all tests passed");
     return 0;

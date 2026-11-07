@@ -6,8 +6,10 @@ Firmware for small ESP32 gadgets, split so the hardware layer can be reused.
 core/       Reusable ESP-IDF components. ESP-IDF only, no Muse code.
   buddy_sd       microSD: mount, removal watch
   buddy_power    AXP2101: battery, USB, power key, rails
-  buddy_gps      serial GPS: NMEA parser, distance and bearing
+  buddy_gps      serial GPS: NMEA parser, baud detection, routes and the way back
   buddy_board    pin maps, one header per board
+  buddy_ui       design system for LVGL: tokens, SwiftUI-style controls, themes
+  buddy_avatar   smooth fuzzy avatars for OLED: 11 types, plain C
 base/       Exact upstream Muse firmware, never edited (see base/BASE.md)
 firmware/   Prebuilt base image
 gadgets/
@@ -27,6 +29,15 @@ scripts/flash.sh tamagotchi
 Edit there, then run `scripts/save.py tamagotchi` to record the changes. `.work/`
 isn't committed, and `assemble.sh` overwrites it, so save before rebuilding.
 
+## Fonts and maps
+
+Fonts are generated from ones on your machine and never committed, because SF and
+New York may only be used on Apple platforms: run `scripts/gen_fonts.py` before
+building. Without it the themes fall back to Montserrat.
+
+`scripts/gen_maps.py SOUTH WEST NORTH EAST OUT_DIR` draws dark offline tiles from
+OpenStreetMap data. Copy `OUT_DIR` to the card as `/Maps`. Music goes in `/Music`.
+
 ## Use core in another firmware
 
 Point an ESP-IDF project at it, then add the components you need to `REQUIRES`:
@@ -38,7 +49,8 @@ list(APPEND EXTRA_COMPONENT_DIRS "path/to/Buddy/core")
 Core components build alone. Test the GPS parser on a computer with:
 
 ```sh
-cd core/buddy_gps/test && cc -I../include test_gps.c ../buddy_nmea.c ../buddy_geo.c -lm && ./a.out
+cd core/buddy_gps/test && cc -I../include test_gps.c ../buddy_nmea.c ../buddy_geo.c ../buddy_track.c -lm && ./a.out
+cd core/buddy_avatar && cc -O2 -ffast-math -Iinclude test/test_avatar.c buddy_avatar.c -lm && ./a.out
 ```
 
 ## SDK token

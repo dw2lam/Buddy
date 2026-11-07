@@ -1,0 +1,59 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/*
+ * Smooth vector avatars for OLED panels: a soft lit body on true black, with a
+ * face and a small spring rig. Plain C, no platform code, tested on a computer
+ * (test/test_avatar.c).
+ *
+ * Call step() once per frame, then draw() for any rectangles of it. draw() only
+ * reads the avatar, so draw units can run it at once on different strips.
+ */
+typedef enum {
+    BUDDY_AV_IDLE,
+    BUDDY_AV_LISTENING,
+    BUDDY_AV_THINKING,
+    BUDDY_AV_WORKING,
+    BUDDY_AV_SPEAKING,
+    BUDDY_AV_SLEEPING,
+    BUDDY_AV_ERROR,
+    BUDDY_AV_STATE_COUNT,
+} buddy_av_state_t;
+
+/* How it carries itself, on top of the state. */
+typedef enum { BUDDY_MOVE_CALM, BUDDY_MOVE_BOUNCY, BUDDY_MOVE_WIGGLY, BUDDY_MOVE_FLOATY, BUDDY_MOVE_COUNT } buddy_av_motion_t;
+typedef enum { BUDDY_SKIN_FUZZY, BUDDY_SKIN_SMOOTH, BUDDY_SKIN_COUNT } buddy_av_skin_t;
+
+typedef struct buddy_avatar buddy_avatar_t;
+
+/* NULL when out of memory; size is the square canvas in pixels. fast_alloc, if
+ * given, is tried for the 5 KB of tables read per pixel. */
+buddy_avatar_t *buddy_avatar_create(int size, void *(*alloc)(unsigned bytes), void *(*fast_alloc)(unsigned bytes));
+void buddy_avatar_set_size(buddy_avatar_t *a, int size);
+
+int buddy_avatar_type_count(void);
+const char *buddy_avatar_type_name(int type);
+uint32_t buddy_avatar_type_color(int type);     /* 0xRRGGBB */
+void buddy_avatar_set_type(buddy_avatar_t *a, int type);
+void buddy_avatar_set_color(buddy_avatar_t *a, uint32_t rgb);   /* 0: the type's own */
+
+void buddy_avatar_set_state(buddy_avatar_t *a, buddy_av_state_t state);
+void buddy_avatar_set_level(buddy_avatar_t *a, float level);    /* 0..1 voice */
+void buddy_avatar_poke(buddy_avatar_t *a);                      /* hop and spin */
+void buddy_avatar_set_motion(buddy_avatar_t *a, buddy_av_motion_t motion);
+void buddy_avatar_set_skin(buddy_avatar_t *a, buddy_av_skin_t skin);
+const char *buddy_avatar_motion_name(int motion);
+const char *buddy_avatar_skin_name(int skin);
+/* Dances over any state; bpm 0 stops. Level, if set, drives the bounce. */
+void buddy_avatar_dance(buddy_avatar_t *a, float bpm);
+
+void buddy_avatar_step(buddy_avatar_t *a, float dt);
+
+/* Writes pixels [x0, x1] x [y0, y1] as native RGB565, stride_px apart. Outside
+ * the avatar they're exactly 0: pixels off on an OLED. */
+void buddy_avatar_draw(const buddy_avatar_t *a, uint16_t *dst, int stride_px, int x0, int x1, int y0, int y1);
+
+/* What this frame covers, inclusive. */
+void buddy_avatar_bbox(const buddy_avatar_t *a, int *x0, int *y0, int *x1, int *y1);

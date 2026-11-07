@@ -18,5 +18,8 @@
 
 #include "muse_drawer.h"
 
-/* The drawer's apps, in honeycomb order: the first sits in the middle. */
+/* The drawer's apps, row by row: 3, 4 and 3. */
 const muse_app_t *muse_apps(int *count);
+/* Once the UI is up, with the display locked: background work such as a route. */
+void muse_apps_start(void);
+void muse_apps_toggle_recorder(void);

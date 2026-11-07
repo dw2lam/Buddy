@@ -5,7 +5,7 @@ import os, shutil, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKIP_DIRS = {'managed_components', '__pycache__', '.git'}
-SKIP_PATHS = ('esp32/components/muse/fonts/custom', 'esp32/components/muse/avatar')
+SKIP_PATHS = ('esp32/components/muse/avatar',)
 SKIP_FILES = {'dependencies.lock', 'sdkconfig', 'sdkconfig.old', '.DS_Store'}
 
 
@@ -36,9 +36,6 @@ def main():
         d = subprocess.run(['git', 'diff', '--no-index', '--no-color', a, b], capture_output=True, text=True).stdout
         if d:
             patch.append(d.replace(a.lstrip('/'), rel).replace(b.lstrip('/'), rel))
-    missing = [r for r in files(base) if not os.path.exists(os.path.join(work, r))]
-    if missing:
-        sys.exit('removed base files can\'t be recorded: ' + ', '.join(missing))
     open(os.path.join(dest, 'base.patch'), 'w').write(''.join(patch))
     print(f'{g}: {len(patch)} base files changed, {new} new')
 

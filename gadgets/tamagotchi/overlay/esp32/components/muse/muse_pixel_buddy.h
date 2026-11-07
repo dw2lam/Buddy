@@ -1,0 +1,29 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#pragma once
+
+#include <stdbool.h>
+
+/* Applies the avatar settings to what's on the face. */
+void muse_pixel_apply(void);
+/* True for the smooth avatars: redraw by bounding box, not by cell. */
+bool muse_pixel_smooth(void);
+void muse_pixel_bbox(int *x0, int *y0, int *x1, int *y1);
+/* The music player's beat, so the avatar dances along. bpm 0: it stopped. */
+void muse_pixel_music(float bpm, float level);
+/* Microseconds drawing and stepping since the last call, for measuring. */
+void muse_pixel_stats(uint32_t *draw_us, uint32_t *step_us);

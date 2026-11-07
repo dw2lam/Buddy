@@ -5,35 +5,34 @@ ESP32-S3-Touch-AMOLED-1.75, 16 MB flash, 8 MB PSRAM, round 466x466 AMOLED.
 
 ## Done, tested on the device
 
-- Muse firmware on the board, paired, chat working
-- Fix for upstream's chat failure on this board (internal RAM)
-- microSD: mount, read and write self-test
-- Theme library, app drawer and Appearance page render correctly (checked by screenshot)
-- Core split: the gadget builds and runs from `core/`, with the exact base in `base/`
+Tested by driving the real UI with simulated touch and GPS, on the board:
 
-## Built, not yet tried by hand
+- Muse firmware, paired, chat working (fixed upstream's internal RAM failure on this board)
+- microSD: mount, read and write, Files app
+- Buddy UI theme library: Apple, Editorial, Muse and Terminal themes, live switching
+- App drawer: swipe up, honeycomb of 10 apps
+- Avatars: 11 original fuzzy characters at up to 59 fps, colour, 4 movement styles, skin, dancing
+- Recorder: WAV to the card, checked by pulling the file back
+- Notes: typed and voice notes, saved to the card
+- Music: MP3 and WAV, playlist, avatar dances along
+- Compass, Backtrack: simulated walk out and back to "Arrived"
+- Maps: offline tiles with zoom, pan and position dot
 
-- [ ] Swipe up from the face to open the drawer, and tapping its icons
-- [ ] Changing theme, accent and font live on the Appearance page
-- [ ] Files app with files on the card
+## Needs real hardware to confirm
+
+- [ ] BE-220 on GPIO17/18: a real fix (the driver finds its baud rate itself; its specs aren't published)
+- [ ] GPIO buttons on GPIO16, 43, 44: only their actions are tested, through `>btn=`
+- [ ] Speaker: playback runs but no speaker has been attached
+- [ ] Battery readings and sleeping on battery
 - [ ] Pulling and reinserting the microSD card
-- [ ] Battery and charging readings (needs the battery connected)
+- [ ] Send to Muse from a note
 
-## In progress
+## Backlog
 
-- [ ] Bot avatars: blocked. Shape tables are generated locally but the renderer isn't written, so nothing is committed yet. Goal is 60 fps on the device.
-- [ ] Fonts: generator for the Appearance page. SF Pro is installed here; Editorial New and Neue Montreal need their font files.
-
-## Next, in order
-
-1. [ ] Voice recorder: record to microSD, list and play back
-2. [ ] Note taker: voice notes saved to the Muse VM and microSD
-3. [ ] GPS: wire the BE-220 and confirm a fix (driver is written and host-tested)
-4. [ ] GPIO buttons
-5. [ ] Backtrack: log a route, then an arrow and distance back along it
-6. [ ] Compass
-7. [ ] Offline maps: tiles generated on the Mac, copied to microSD
-8. [ ] Spotify app
+- [ ] Spotify remote: album art, track, play/pause, skip over the Web API
+- [ ] Real compass heading while standing still (needs a magnetometer, see below)
+- [ ] Editorial New and Neue Montreal, once their font files are here (`scripts/gen_fonts.py`)
+- [ ] Pet behaviours for the gadget (original, to be designed)
 
 ## Feature notes
 
