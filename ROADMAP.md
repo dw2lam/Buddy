@@ -7,10 +7,17 @@ ESP32-S3-Touch-AMOLED-1.75, 16 MB flash, 8 MB PSRAM, round 466x466 AMOLED.
 
 - Muse firmware on the board, paired, chat working
 - Fix for upstream's chat failure on this board (internal RAM)
-- microSD: mount, removal watch, read and write self-test
-- Theme library: Apple and Muse themes, 10 accents, live switching
-- App drawer: swipe up from the face; Files app
-- Core split: `core/` reused by the gadget, exact base kept in `base/`
+- microSD: mount, read and write self-test
+- Theme library, app drawer and Appearance page render correctly (checked by screenshot)
+- Core split: the gadget builds and runs from `core/`, with the exact base in `base/`
+
+## Built, not yet tried by hand
+
+- [ ] Swipe up from the face to open the drawer, and tapping its icons
+- [ ] Changing theme, accent and font live on the Appearance page
+- [ ] Files app with files on the card
+- [ ] Pulling and reinserting the microSD card
+- [ ] Battery and charging readings (needs the battery connected)
 
 ## In progress
 
