@@ -17,9 +17,11 @@
 #include "muse_pixel.h"
 
 #include "buddy_avatar.h"
+#include "buddy_imu.h"
 #include "buddy_ui.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include <math.h>
 #include "muse_mem.h"
 #include "muse_pixel_buddy.h"
 #include "muse_settings.h"
@@ -34,7 +36,7 @@ static buddy_avatar_t *s_av;
 static int s_size = 320;
 static bool s_classic;
 static float s_last_t, s_last_happy;
-static float s_dance_bpm, s_music_bpm;
+static float s_music_bpm;
 static volatile uint32_t s_step_us;
 
 static void *big(unsigned n) { return heap_caps_malloc(n, MUSE_BIG_CAPS); }
@@ -52,8 +54,11 @@ void muse_pixel_apply(void)
         buddy_avatar_set_color(s_av, c ? bui_accent_color(c) : 0);
         buddy_avatar_set_motion(s_av, (buddy_av_motion_t)muse_settings_avatar_motion());
         buddy_avatar_set_skin(s_av, (buddy_av_skin_t)muse_settings_avatar_skin());
-        s_dance_bpm = muse_settings_avatar_dance() ? 118 : 0;
-        buddy_avatar_dance(s_av, s_music_bpm > 0 ? s_music_bpm : s_dance_bpm);
+        /* It dances to music only; resting it never does. */
+        buddy_avatar_dance(s_av, muse_settings_avatar_dance() ? s_music_bpm : 0);
+        if (!muse_settings_avatar_tilt()) {
+            buddy_avatar_set_lean(s_av, 0, 0);
+        }
     }
 }
 
@@ -61,7 +66,7 @@ void muse_pixel_music(float bpm, float level)
 {
     s_music_bpm = bpm;
     if (s_av) {
-        buddy_avatar_dance(s_av, bpm > 0 ? bpm : s_dance_bpm);
+        buddy_avatar_dance(s_av, muse_settings_avatar_dance() ? bpm : 0);
         if (bpm > 0) {
             buddy_avatar_set_level(s_av, level);
         }
@@ -88,6 +93,48 @@ uint32_t muse_pixel_accent(muse_mode_t mode)
     }
 }
 
+/* Chip axes to the screen's: x right, y down. On the 1.75 standing upright,
+ * gravity runs along chip +X, so that is screen down. */
+#define IMU_X(a) (IMU_X_SIGN * (a)[IMU_X_AXIS])
+#define IMU_Y(a) (IMU_Y_SIGN * (a)[IMU_Y_AXIS])
+#define IMU_X_AXIS 1
+#define IMU_X_SIGN 1
+#define IMU_Y_AXIS 0
+#define IMU_Y_SIGN 1
+
+/* It answers a change of tilt, then settles back level over a few seconds,
+ * so however the board is propped or cased, resting reads as upright. */
+static void tilt(float dt)
+{
+    static float base_x, base_y;
+    static uint32_t shakes;
+    static bool primed;
+    if (!buddy_imu_ready() || !muse_settings_avatar_tilt()) {
+        return;
+    }
+    float a[3];
+    buddy_imu_accel(a);
+    float x = IMU_X(a), y = IMU_Y(a);
+    if (!primed) {
+        base_x = x;
+        base_y = y;
+    }
+    float k = 1 - expf(-dt / 5.0f);
+    base_x += (x - base_x) * k;
+    base_y += (y - base_y) * k;
+    float dx = x - base_x, dy = y - base_y;
+    /* A small dead zone keeps a desk's wobble and a resting hand from showing. */
+    dx = fabsf(dx) < 0.04f ? 0 : dx - copysignf(0.04f, dx);
+    dy = fabsf(dy) < 0.04f ? 0 : dy - copysignf(0.04f, dy);
+    buddy_avatar_set_lean(s_av, dx * 2.0f, dy * 2.0f);
+    uint32_t n = buddy_imu_shakes();
+    if (primed && n != shakes) {
+        buddy_avatar_shake(s_av);
+    }
+    shakes = n;
+    primed = true;
+}
+
 void muse_pixel_render(const muse_pose_t *pose)
 {
     if (!s_av) {
@@ -112,6 +159,7 @@ void muse_pixel_render(const muse_pose_t *pose)
     }
     s_last_happy = pose->happy;
     float dt = pose->t - s_last_t;
+    tilt(dt > 0 ? dt : 0);
     s_last_t = pose->t;
     int64_t t0 = esp_timer_get_time();
     buddy_avatar_step(s_av, dt > 0 ? dt : 0);
@@ -138,6 +186,18 @@ void muse_pixel_scale(uint16_t *dst, int stride_px, int x0, int x1, int y0, int 
         buddy_avatar_draw(s_av, dst, stride_px, x0, x1, y0, y1);
         s_draw_us += (uint32_t)(esp_timer_get_time() - t0);
     }
+}
+
+void muse_pixel_classic_preview(uint16_t *px, int size)
+{
+    classic_pixel_set_size(size);
+    /* A few frames in, so its palette has faded up from black. */
+    for (int i = 0; i < 40; i++) {
+        muse_pose_t p = { .mode = MUSE_MODE_IDLE, .t = s_last_t + i * 0.05f };
+        classic_pixel_render(&p);
+    }
+    classic_pixel_scale(px, size, 0, size - 1, 0, size - 1);
+    classic_pixel_set_size(s_size);
 }
 
 void muse_pixel_stats(uint32_t *draw_us, uint32_t *step_us)

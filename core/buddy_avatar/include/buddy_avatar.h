@@ -48,6 +48,11 @@ const char *buddy_avatar_motion_name(int motion);
 const char *buddy_avatar_skin_name(int skin);
 /* Dances over any state; bpm 0 stops. Level, if set, drives the bounce. */
 void buddy_avatar_dance(buddy_avatar_t *a, float bpm);
+/* Gravity across the screen, -1..1 each (x right, y down): it leans and
+ * slides a little that way, eyes drifting downhill. 0,0 is level. */
+/* A shake: jiggle, dizzy eyes; three quickly and it frowns a while. */
+void buddy_avatar_shake(buddy_avatar_t *a);
+void buddy_avatar_set_lean(buddy_avatar_t *a, float x, float y);
 
 void buddy_avatar_step(buddy_avatar_t *a, float dt);
 

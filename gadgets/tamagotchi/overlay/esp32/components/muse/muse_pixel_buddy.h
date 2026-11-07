@@ -17,6 +17,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 /* Applies the avatar settings to what's on the face. */
 void muse_pixel_apply(void);
@@ -26,4 +27,6 @@ void muse_pixel_bbox(int *x0, int *y0, int *x1, int *y1);
 /* The music player's beat, so the avatar dances along. bpm 0: it stopped. */
 void muse_pixel_music(float bpm, float level);
 /* Microseconds drawing and stepping since the last call, for measuring. */
+/* The stock Muse avatar, size x size RGB565, for a picker tile. */
+void muse_pixel_classic_preview(uint16_t *px, int size);
 void muse_pixel_stats(uint32_t *draw_us, uint32_t *step_us);

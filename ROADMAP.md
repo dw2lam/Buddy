@@ -17,6 +17,11 @@ Tested by driving the real UI with simulated touch and GPS, on the board:
 - Music: MP3 and WAV, playlist, avatar dances along
 - Compass, Backtrack: simulated walk out and back to "Arrived"
 - Maps: offline tiles with zoom, pan and position dot
+- Tilt: the avatar leans with the board's QMI8658, settles back level; shake makes it dizzy (three quick shakes, a frown)
+- Home styles in the theme library: Classic, Minimal (just the avatar, controls on a tap, hold it to talk), Glow
+- Voice glow: Flow and Beam looks, five palettes, round the rim while listening, thinking and speaking
+- App icons: original glyph set (`scripts/gen_icons.py`), drawn into the theme's plates
+- Stock Muse avatar kept as a choice, with its own preview
 
 ## Needs real hardware to confirm
 
@@ -33,6 +38,9 @@ Tested by driving the real UI with simulated touch and GPS, on the board:
 - [ ] Real compass heading while standing still (needs a magnetometer, see below)
 - [ ] Editorial New and Neue Montreal, once their font files are here (`scripts/gen_fonts.py`)
 - [ ] Pet behaviours for the gadget (original, to be designed)
+- [ ] Glow at 60 fps: it runs at about 30 while lit (see Feature notes)
+- [ ] AirPlay 2 receiver, after [airplay-esp32](https://github.com/rbouteiller/airplay-esp32) (see Feature notes)
+- [ ] Weather: now and next hours on a face or app (see Feature notes)
 
 ## Feature notes
 
@@ -64,3 +72,26 @@ module's real rating and decide how to power it before wiring.
 | More buttons (move the console off UART0 first) | 43, 44 | 5, 4 |
 
 GPIO 1, 2 and 3 belong to the microSD slot.
+
+**Glow speed.** The panel refreshes every 17 ms and frames are timed to its scan,
+so the frame rate steps 60, 30, 20. The avatar alone takes about 13 ms, and the
+glow's band costs wire time (about 80 us per KB to the panel) plus holds for the
+scan, so a lit glow lands on 30. Done so far: a strip decoder (no frame
+buffer), half the rim per frame, a 34 px band. Next to try: skipping the scan
+hold for the glow's writes (soft light can't show a tear), fewer, taller writes.
+
+**AirPlay.** [rbouteiller/airplay-esp32](https://github.com/rbouteiller/airplay-esp32)
+makes an ESP32-S3 an AirPlay 2 speaker (ALAC/AAC, PlatformIO, ESP-IDF 5.5+). Its
+licence is non-commercial: fine for a personal gadget, not for one that's sold.
+To fold it in: build it as a component on IDF 6, route its PCM into
+`muse_media`'s audio lease (the same path Music uses, at the board's 16 kHz or
+with the codec reopened at 44.1 kHz), show the track and art on a now-playing
+screen, and let the avatar dance to it. Memory is the question: AirPlay 2 wants
+large buffers and its own TLS/crypto alongside Muse's, so PSRAM headroom and
+internal RAM (chat needs its 8 KB stack) have to be measured first.
+
+**Weather.** Current conditions and the next few hours, from a free API that needs
+no key (Open-Meteo), using the GPS fix or a city set in Settings. Fetched over
+Wi-Fi every 30 minutes and cached to the card so it shows offline. An app in the
+drawer, plus an optional line on the Minimal home.
+

@@ -22,6 +22,8 @@ static const bui_theme_t THEMES[] = {
         .icon_shape = BUI_ICON_CIRCLE, .icon_gradient = true,
         .family = 1,
         .push_ms = 240, .press_ms = 90,
+        .home = BUI_HOME_GLOW,
+        .glow_style = BUI_GLOW_FLOW, .glow_palette = BUI_GLOW_ACCENT,
     },
     {
         .name = "Editorial",
@@ -34,6 +36,8 @@ static const bui_theme_t THEMES[] = {
         .icon_shape = BUI_ICON_SQUIRCLE,
         .family = 2,
         .push_ms = 320, .press_ms = 140,
+        .home = BUI_HOME_MINIMAL,
+        .glow_style = BUI_GLOW_BEAM, .glow_palette = BUI_GLOW_MONO,
     },
     {
         .name = "Muse",
@@ -46,6 +50,8 @@ static const bui_theme_t THEMES[] = {
         .icon_shape = BUI_ICON_CIRCLE,
         .family = 0, .title_spacing = 1, .uppercase_headers = true,
         .push_ms = 200, .press_ms = 90,
+        .home = BUI_HOME_CLASSIC,
+        .glow_style = BUI_GLOW_FLOW, .glow_palette = BUI_GLOW_VIVID,
     },
     {
         .name = "Terminal",
@@ -58,6 +64,8 @@ static const bui_theme_t THEMES[] = {
         .icon_shape = BUI_ICON_SQUARE,
         .family = 0, .title_spacing = 2, .uppercase_headers = true,
         .push_ms = 0, .press_ms = 0,
+        .home = BUI_HOME_CLASSIC,
+        .glow_style = BUI_GLOW_BEAM, .glow_palette = BUI_GLOW_ACCENT,
     },
 };
 #define THEME_COUNT (int)(sizeof(THEMES) / sizeof(THEMES[0]))
@@ -103,6 +111,20 @@ int bui_accent_count(void) { return ACCENT_COUNT; }
 const char *bui_accent_name(int i) { return ACCENTS[pick(i, ACCENT_COUNT)].name; }
 uint32_t bui_accent_color(int i) { uint32_t c = ACCENTS[pick(i, ACCENT_COUNT)].color; return c ? c : bui_theme()->tint; }
 uint32_t bui_accent(void) { return bui_accent_color(s_accent); }
+
+const char *bui_glow_style_name(int style) { return style == BUI_GLOW_BEAM ? "Beam" : "Flow"; }
+
+const char *bui_glow_palette_name(int palette)
+{
+    static const char *const NAMES[] = { "Accent", "Vivid", "Mono", "Ocean", "Sunset" };
+    return NAMES[palette >= 0 && palette < BUI_GLOW_PALETTE_COUNT ? palette : 0];
+}
+
+const char *bui_home_name(int home)
+{
+    static const char *const NAMES[] = { "Classic", "Minimal", "Glow" };
+    return NAMES[home >= 0 && home < BUI_HOME_COUNT ? home : 0];
+}
 int bui_family_count(void) { return FAMILY_COUNT; }
 const char *bui_family_name(int i) { return FAMILIES[pick(i, FAMILY_COUNT)].name; }
 
@@ -521,12 +543,29 @@ lv_obj_t *bui_icon_plate(lv_obj_t *parent, const char *icon, uint32_t color, int
         lv_obj_set_style_bg_grad_color(b, lv_color_hex(color), 0);
         lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_VER, 0);
     }
-    lv_obj_t *l = lv_label_create(b);
-    lv_obj_set_style_text_font(l, &lv_font_montserrat_28, 0);
-    lv_obj_set_style_text_color(l, lv_color_white(), 0);
-    lv_label_set_text(l, icon);
-    lv_obj_center(l);
+    if (icon) {
+        lv_obj_t *l = lv_label_create(b);
+        lv_obj_set_style_text_font(l, &lv_font_montserrat_28, 0);
+        lv_obj_set_style_text_color(l, lv_color_white(), 0);
+        lv_label_set_text(l, icon);
+        lv_obj_center(l);
+    }
     lv_obj_remove_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    return b;
+}
+
+lv_obj_t *bui_glyph_plate(lv_obj_t *parent, const lv_image_dsc_t *glyph, uint32_t color, int d)
+{
+    lv_obj_t *b = bui_icon_plate(parent, NULL, color, d);
+    lv_obj_t *g = lv_image_create(b);
+    lv_image_set_src(g, glyph);
+    lv_obj_set_style_image_recolor(g, lv_color_white(), 0);
+    lv_obj_set_style_image_recolor_opa(g, LV_OPA_COVER, 0);
+    /* Drawn at 48 px for a 76 px plate; scaled to keep that ratio on others. */
+    if (d != 76) {
+        lv_image_set_scale(g, (uint32_t)(256 * d / 76));
+    }
+    lv_obj_center(g);
     return b;
 }
 

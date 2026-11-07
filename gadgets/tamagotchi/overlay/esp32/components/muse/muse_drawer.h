@@ -27,7 +27,8 @@
  */
 typedef struct {
     const char *name;
-    const char *icon;       /* an LV_SYMBOL_* */
+    const char *icon;       /* an LV_SYMBOL_*, when there's no glyph */
+    const lv_image_dsc_t *glyph;
     uint32_t color;         /* the icon's plate */
     void (*build)(lv_obj_t *page);
     void (*tick)(void);     /* twice a second while open; may be NULL */

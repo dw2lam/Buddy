@@ -53,6 +53,7 @@ struct buddy_avatar {
     buddy_av_motion_t motion;
     buddy_av_skin_t skin;
     float bpm, beat, sway;
+    float lean_tx, lean_ty, lean_x, lean_y;   /* gravity across the screen, smoothed */
     /* rig */
     uint32_t rng;
     float blink, blink_at;
@@ -60,6 +61,7 @@ struct buddy_avatar {
     float hop_t, hop_len, hop_h, spin, spin_v;
     float squash, squash_v, tilt, tilt_v, turn, turn_v, shake;
     float idle_hop_at;
+    float dizzy, grumpy, shake_at[3];  /* shake reactions, in seconds left / when */
     /* this frame */
     float cx, cy, R, sx, sy, roll;
     float eye_l[2], eye_r[2], eye_a, eye_b, mouth_x, mouth_y, mouth_w, mouth_open, mouth_curve, lid;
@@ -130,10 +132,15 @@ static void build_lut(buddy_avatar_t *a)
         float t = i / 255.0f, R, G, B;
         if (t < 0.6f) {
             float k = t / 0.6f, s = 0.16f + 0.84f * k * k * (3 - 2 * k);
-            /* Shadows lean cool and saturated rather than to gray. */
-            R = r * s * (0.78f + 0.22f * k);
-            G = g * s * (0.86f + 0.14f * k);
-            B = b * s + 22 * (1 - k);
+            /* Shadows deepen the body's own hue, a little richer rather than grayer.
+             * Only a near-neutral body (white, slate) takes a cool cast, so warm
+             * colours never go olive or purple underneath. */
+            float L = 0.299f * r + 0.587f * g + 0.114f * b;
+            float sat = (fmaxf(r, fmaxf(g, b)) - fminf(r, fminf(g, b))) / 255.0f;
+            float rich = 1 + 0.3f * (1 - k), cool = 18 * (1 - k) * (1 - sat) * (1 - sat);
+            R = (L + (r - L) * rich) * s;
+            G = (L + (g - L) * rich) * s + cool * 0.3f;
+            B = (L + (b - L) * rich) * s + cool;
         } else {
             float k = (t - 0.6f) / 0.4f;
             k *= k;
@@ -150,6 +157,7 @@ static void build_lut(buddy_avatar_t *a)
 }
 
 static float rnd(buddy_avatar_t *a);
+static void hop(buddy_avatar_t *a, float len, float height);
 
 /* Soft streaks, combed down: the pile a light would catch. */
 static void build_fur(buddy_avatar_t *a)
@@ -200,6 +208,26 @@ void buddy_avatar_set_type(buddy_avatar_t *a, int type)
 void buddy_avatar_set_motion(buddy_avatar_t *a, buddy_av_motion_t m) { a->motion = m; }
 void buddy_avatar_set_skin(buddy_avatar_t *a, buddy_av_skin_t s) { a->skin = s; }
 void buddy_avatar_dance(buddy_avatar_t *a, float bpm) { a->bpm = bpm; }
+/* Shaken: it jiggles, its eyes roll round for a moment, and a third shake in
+ * a few seconds leaves it frowning. */
+void buddy_avatar_shake(buddy_avatar_t *a)
+{
+    float side = rnd(a) < 0.5f ? -1 : 1;
+    a->tilt_v += side * 5.5f;
+    a->squash_v -= 3.0f;
+    hop(a, 0.4f, 0.12f);
+    a->dizzy = 1.8f;
+    a->shake_at[0] = a->shake_at[1];
+    a->shake_at[1] = a->shake_at[2];
+    a->shake_at[2] = a->t + 1e-3f;
+    if (a->shake_at[0] > 0 && a->t - a->shake_at[0] < 5) a->grumpy = 3.5f;
+}
+
+void buddy_avatar_set_lean(buddy_avatar_t *a, float x, float y)
+{
+    a->lean_tx = x < -1 ? -1 : x > 1 ? 1 : x;
+    a->lean_ty = y < -1 ? -1 : y > 1 ? 1 : y;
+}
 const char *buddy_avatar_motion_name(int m)
 {
     static const char *const NAMES[] = { "Calm", "Bouncy", "Wiggly", "Floaty" };
@@ -272,6 +300,7 @@ void buddy_avatar_step(buddy_avatar_t *a, float dt)
     if (a->t > 3600) {          /* keep float time precise on long uptimes */
         a->t -= 3600;
         a->blink_at -= 3600; a->look_at -= 3600; a->idle_hop_at -= 3600;
+        for (int i = 0; i < 3; i++) a->shake_at[i] -= 3600;
     }
     a->level_s += (a->level - a->level_s) * (a->level > a->level_s ? 0.5f : 0.18f);
     buddy_av_state_t s = a->state;
@@ -287,6 +316,21 @@ void buddy_avatar_step(buddy_avatar_t *a, float dt)
     if (s == BUDDY_AV_THINKING) { tx = 0.55f * sinf(a->t * 0.9f); ty = -0.7f; }
     if (s == BUDDY_AV_WORKING) { tx = 0.9f * sinf(a->t * 3.1f); ty = 0.25f; }
     if (s == BUDDY_AV_SLEEPING) { tx = 0; ty = 0.5f; }
+    if (a->dizzy > 0) {
+        /* Eyes roll round, slowing as it comes to. */
+        float d = a->dizzy > 1 ? 1 : a->dizzy, w = a->t * (7 + 5 * d);
+        tx = tx * (1 - d) + 0.9f * cosf(w) * d;
+        ty = ty * (1 - d) + 0.55f * sinf(w) * d;
+        a->dizzy -= dt;
+    }
+    if (a->grumpy > 0) a->grumpy -= dt;
+    /* Tilt: slow, so a hand's tremor never reaches it. */
+    a->lean_x += (a->lean_tx - a->lean_x) * (1 - expf(-dt * 3));
+    a->lean_y += (a->lean_ty - a->lean_y) * (1 - expf(-dt * 3));
+    if (s != BUDDY_AV_SLEEPING) {
+        tx += 0.5f * a->lean_x;
+        ty += 0.3f * a->lean_y;
+    }
     a->look_x += (tx - a->look_x) * (1 - expf(-dt * 11));
     a->look_y += (ty - a->look_y) * (1 - expf(-dt * 11));
 
@@ -329,7 +373,7 @@ void buddy_avatar_step(buddy_avatar_t *a, float dt)
     a->sway += (sway_t - a->sway) * (1 - expf(-dt * 14));
 
     spring(&a->squash, &a->squash_v, sq_t, 170, 11, dt);
-    spring(&a->tilt, &a->tilt_v, tilt_t, 90, 11, dt);
+    spring(&a->tilt, &a->tilt_v, tilt_t + 0.16f * a->lean_x, 90, 11, dt);
     spring(&a->turn, &a->turn_v, turn_t, 110, 15, dt);
     a->shake = s == BUDDY_AV_ERROR && a->state_t < 0.7f ? 0.06f * sinf(a->state_t * 48) * (0.7f - a->state_t) : 0;
 
@@ -379,9 +423,9 @@ static void place_frame(buddy_avatar_t *a)
     a->sx = 1 - stretch * 0.75f;
     a->roll = a->tilt + a->shake + a->spin;
     a->R = R;
-    a->cx = size * 0.5f + (a->shake + a->sway) * R;
+    a->cx = size * 0.5f + (a->shake + a->sway + 0.07f * a->lean_x) * R;
     /* The feet stay on the floor as it squashes. */
-    a->cy = size * 0.56f - (a->sy - 1) * R - lift * R;
+    a->cy = size * 0.56f - (a->sy - 1) * R - lift * R + 0.04f * a->lean_y * R;
     if (a->motion == BUDDY_MOVE_FLOATY && a->bpm <= 0) {
         a->cy += (-0.1f + 0.09f * sinf(a->t * 1.4f)) * R;
         a->cx += 0.05f * sinf(a->t * 0.8f) * R;
@@ -446,6 +490,10 @@ static void place_frame(buddy_avatar_t *a)
     a->mouth_w = 0.15f * R;
     a->mouth_open = a->state == BUDDY_AV_SPEAKING ? 0.03f * R + 0.17f * R * a->level_s : 0;
     a->mouth_curve = a->state == BUDDY_AV_ERROR ? -0.6f : a->state == BUDDY_AV_THINKING ? 0.1f : 1;
+    if (a->state == BUDDY_AV_IDLE) {
+        if (a->grumpy > 0) a->mouth_curve = -0.7f;
+        else if (a->dizzy > 0) a->mouth_curve = -0.15f + 0.3f * sinf(a->t * 13);
+    }
 
     /* The highlight stays upper left however the body turns. */
     a->hi_x = a->cx - 0.36f * R * a->sx;
@@ -642,8 +690,14 @@ static void draw_row(const buddy_avatar_t *a, uint16_t *row, int x0, int x1, int
         if (to > x1) to = x1;
         if (from <= to && to >= x0) shade_span(a, row, x0, from, to, y, a->xs[y], a->ws[y], k);
     }
-    uint16_t ink = ty->light_ink ? 0xffff : rgb565(18, 16, 26);
-    uint16_t shine = ty->light_ink ? rgb565(90, 170, 255) : 0xffff;
+    /* Pale eyes only on a dark body: a recoloured Bot in yellow needs dark ones. */
+    bool light = ty->light_ink;
+    if (a->color) {
+        uint32_t c = a->color;
+        light = 0.299f * (c >> 16 & 255) + 0.587f * (c >> 8 & 255) + 0.114f * (c & 255) < 100;
+    }
+    uint16_t ink = light ? 0xffff : rgb565(18, 16, 26);
+    uint16_t shine = light ? rgb565(90, 170, 255) : 0xffff;
     float R = a->R;
     if (ty->shape == SHAPE_BOT) {
         /* Antenna: a stem and a lit ball above the head, turning with it. */

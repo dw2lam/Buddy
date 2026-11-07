@@ -76,7 +76,8 @@ static void add_icon(const muse_app_t *app, int x, int y)
     lv_obj_remove_style_all(b);
     lv_obj_set_size(b, ICON_D, ICON_D + 20);
     lv_obj_align(b, LV_ALIGN_CENTER, x, y);
-    lv_obj_t *p = bui_icon_plate(b, app->icon, app->color, ICON_D - 12);
+    lv_obj_t *p = app->glyph ? bui_glyph_plate(b, app->glyph, app->color, ICON_D - 12)
+                             : bui_icon_plate(b, app->icon, app->color, ICON_D - 12);
     lv_obj_align(p, LV_ALIGN_TOP_MID, 0, 0);
     lv_obj_set_style_opa(b, LV_OPA_60, LV_STATE_PRESSED);
     lv_obj_t *n = bui_text(b, BUI_CAPTION, bui_theme()->label, app->name);

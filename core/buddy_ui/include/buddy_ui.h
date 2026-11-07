@@ -26,6 +26,17 @@ typedef enum {
 
 /* How app icons sit on the home grid. */
 typedef enum { BUI_ICON_CIRCLE, BUI_ICON_SQUIRCLE, BUI_ICON_SQUARE } bui_icon_shape_t;
+/* How the home screen dresses the avatar. */
+typedef enum {
+    BUI_HOME_CLASSIC,   /* status, controls and the progress ring always shown */
+    BUI_HOME_MINIMAL,   /* just the avatar; controls come up on a tap */
+    BUI_HOME_GLOW,      /* minimal, with a fluid glow round the edge for voice */
+    BUI_HOME_COUNT
+} bui_home_t;
+/* The voice glow's look and colours (bui_glow_*). */
+typedef enum { BUI_GLOW_FLOW, BUI_GLOW_BEAM, BUI_GLOW_STYLE_COUNT } bui_glow_style_t;
+typedef enum { BUI_GLOW_ACCENT, BUI_GLOW_VIVID, BUI_GLOW_MONO, BUI_GLOW_OCEAN, BUI_GLOW_SUNSET,
+               BUI_GLOW_PALETTE_COUNT } bui_glow_palette_t;
 
 typedef struct {
     const char *name;
@@ -49,6 +60,10 @@ typedef struct {
     /* Motion */
     uint16_t push_ms;               /* page transitions; 0 cuts */
     uint16_t press_ms;
+    /* Home */
+    bui_home_t home;
+    bui_glow_style_t glow_style;
+    bui_glow_palette_t glow_palette;
 } bui_theme_t;
 
 /* Choose once at boot and whenever a setting changes. -1 keeps the theme's own. */
@@ -114,7 +129,38 @@ void bui_ring_set(lv_obj_t *ring, int value);
 
 /* A round or squared app icon on a coloured plate. */
 lv_obj_t *bui_icon_plate(lv_obj_t *parent, const char *icon, uint32_t color, int diameter);
+/* Buddy's own glyphs (scripts/gen_icons.py): 48 px A8 masks, tinted white on a plate. */
+extern const lv_image_dsc_t bui_glyph_mic, bui_glyph_notes, bui_glyph_music, bui_glyph_map, bui_glyph_chat,
+    bui_glyph_compass, bui_glyph_backtrack, bui_glyph_folder, bui_glyph_palette, bui_glyph_gear;
+lv_obj_t *bui_glyph_plate(lv_obj_t *parent, const lv_image_dsc_t *glyph, uint32_t color, int diameter);
 
 /* Alert over the screen. Cancelling just closes it. */
 void bui_alert(const char *title, const char *message, const char *confirm, bool destructive,
                bui_action_t on_confirm, void *arg);
+
+const char *bui_home_name(int home);
+
+/* ---- Glow: a fluid light round a round screen's edge, for voice ----
+ * Rendered into its own RGB565 frame, only in a band at the rim, and drawn
+ * by an LVGL object that touches nothing but that band. */
+typedef enum { BUI_GLOW_OFF, BUI_GLOW_LISTEN, BUI_GLOW_THINK, BUI_GLOW_SPEAK } bui_glow_mode_t;
+typedef struct bui_glow bui_glow_t;
+/* diameter: the screen's; NULL if out of memory. Allocates in PSRAM. */
+bui_glow_t *bui_glow_create(int diameter);
+void bui_glow_set(bui_glow_t *g, bui_glow_mode_t mode, float level, uint32_t accent);
+void bui_glow_set_look(bui_glow_t *g, bui_glow_style_t style, bui_glow_palette_t palette);
+const char *bui_glow_style_name(int style);
+const char *bui_glow_palette_name(int palette);
+/* Advances it; true while there is anything lit (or it just went dark). */
+bool bui_glow_step(bui_glow_t *g, float dt);
+/* Pixels x1..x2, y1..y2 of this frame into dst (RGB565, stride in pixels). */
+void bui_glow_render(const bui_glow_t *g, uint16_t *dst, int stride, int x1, int x2, int y1, int y2);
+/* How far in from the rim it reaches this frame, px; 0 when dark. */
+float bui_glow_reach(const bui_glow_t *g);
+/* Build only one half's colours on the next step (0 top, 1 bottom), or both (2, the default). */
+void bui_glow_set_half(bui_glow_t *g, int half);
+float bui_glow_reach_half(const bui_glow_t *g, int half);
+/* An object over parent's centre that shows it; call bui_glow_tick each frame. */
+lv_obj_t *bui_glow_obj(lv_obj_t *parent, bui_glow_t *g);
+void bui_glow_tick(lv_obj_t *obj, float dt);
+

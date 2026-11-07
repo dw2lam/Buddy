@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Draws Buddy's app glyphs (original artwork) and writes them as LVGL A8 masks.
+
+Each glyph is drawn white-on-transparent at 8x, then box-filtered down, so edges
+are properly anti-aliased. Output: core/buddy_ui/icons/bui_glyphs.c
+Run: python3 scripts/gen_icons.py [preview.png]
+"""
+import math, os, sys
+from PIL import Image, ImageDraw
+
+PX = 48            # glyph size on the device
+SS = 8             # supersampling
+S = PX * SS
+ON, OFF = 255, 0
+
+def canvas():
+    im = Image.new('L', (S, S), OFF)
+    return im, ImageDraw.Draw(im)
+
+def u(v):            # glyph units (0..48) to canvas pixels
+    return v * SS
+
+def line(d, pts, w, fill=ON):
+    pts = [(u(x), u(y)) for x, y in pts]
+    d.line(pts, fill=fill, width=int(u(w)), joint='curve')
+    r = u(w) / 2
+    for x, y in (pts[0], pts[-1]):
+        d.ellipse((x - r, y - r, x + r, y + r), fill=fill)
+
+def circle(d, cx, cy, r, fill=ON):
+    d.ellipse((u(cx - r), u(cy - r), u(cx + r), u(cy + r)), fill=fill)
+
+def ring(d, cx, cy, r, w, fill=ON):
+    d.ellipse((u(cx - r), u(cy - r), u(cx + r), u(cy + r)), outline=fill, width=int(u(w)))
+
+def rrect(d, x0, y0, x1, y1, r, fill=ON):
+    d.rounded_rectangle((u(x0), u(y0), u(x1), u(y1)), radius=int(u(r)), fill=fill)
+
+def poly(d, pts, fill=ON):
+    d.polygon([(u(x), u(y)) for x, y in pts], fill=fill)
+
+def arc(d, cx, cy, r, a0, a1, w, fill=ON):
+    pts = [(cx + r * math.cos(math.radians(a)), cy + r * math.sin(math.radians(a)))
+           for a in [a0 + (a1 - a0) * i / 40 for i in range(41)]]
+    line(d, pts, w, fill)
+
+# ---- glyphs ----
+
+def mic():
+    im, d = canvas()
+    rrect(d, 17, 5, 31, 30, 7)                     # capsule
+    arc(d, 24, 21, 12.5, 0, 180, 3.2)              # cradle
+    line(d, [(24, 34), (24, 41)], 3.2)             # stem
+    line(d, [(17, 42.5), (31, 42.5)], 3.2)         # foot
+    return im
+
+def notes():
+    im, d = canvas()
+    rrect(d, 9, 6, 39, 43, 6)
+    for y in (17, 24, 31):
+        line(d, [(15, y), (33, y)], 2.6, OFF)
+    line(d, [(15, 38), (25, 38)], 2.6, OFF)
+    return im
+
+def music():
+    im, d = canvas()
+    poly(d, [(18, 13), (40, 7), (40, 13), (18, 19)])           # beam
+    line(d, [(19.2, 14), (19.2, 34)], 3)                      # stems
+    line(d, [(38.8, 8.5), (38.8, 29)], 3)
+    for cx, cy in ((14, 35), (33.6, 30)):                       # heads, tilted
+        h = Image.new('L', (S, S), 0); hd = ImageDraw.Draw(h)
+        hd.ellipse((u(cx - 6.4), u(cy - 4.6), u(cx + 6.4), u(cy + 4.6)), fill=255)
+        h = h.rotate(22, center=(u(cx), u(cy)), resample=Image.BICUBIC)
+        im.paste(255, mask=h)
+    return im
+
+def maps():
+    im, d = canvas()
+    # three folded panels, the middle one set back
+    poly(d, [(5, 12), (17, 7), (17, 38), (5, 43)])
+    poly(d, [(19.5, 7), (28.5, 12), (28.5, 43), (19.5, 38)])
+    poly(d, [(31, 12), (43, 7), (43, 38), (31, 43)])
+    # a dashed route across them
+    for x, y in ((10, 33), (13.5, 27)):
+        circle(d, x, y, 1.7, OFF)
+    for x, y in ((22.5, 22), (25.5, 18)):
+        circle(d, x, y, 1.7, OFF)
+    circle(d, 37, 15, 2.6, OFF)
+    return im
+
+def chat():
+    im, d = canvas()
+    rrect(d, 5, 8, 43, 35, 11)
+    poly(d, [(12, 31), (21, 34), (10, 43)])                   # tail
+    for x in (15, 24, 33):
+        circle(d, x, 21.5, 3, OFF)
+    return im
+
+def compass():
+    im, d = canvas()
+    ring(d, 24, 24, 19.5, 3)
+    for ang in (0, 90, 180, 270):                               # cardinal ticks
+        c, n = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+        line(d, [(24 + 13.6 * c, 24 + 13.6 * n), (24 + 15.2 * c, 24 + 15.2 * n)], 2.2)
+    poly(d, [(24, 8.5), (29, 24), (19, 24)])                    # north, solid
+    poly(d, [(24, 39.5), (29, 24), (19, 24)])                   # south
+    poly(d, [(24, 35), (26.4, 25.6), (21.6, 25.6)], OFF)        # ... hollow
+    circle(d, 24, 24, 1.7, OFF)
+    return im
+
+def backtrack():
+    im, d = canvas()
+    # breadcrumbs from the bottom right, back to where it started
+    pts = [(39, 40), (31.5, 37.5), (26.5, 31.5), (24.5, 24.5)]
+    for i, (x, y) in enumerate(pts):
+        circle(d, x, y, 2.8 + 0.3 * i)
+    circle(d, 15, 14, 9.5)
+    circle(d, 15, 14, 3.8, OFF)
+    return im
+
+def folder():
+    im, d = canvas()
+    rrect(d, 5, 9, 23, 20, 4)                                  # tab
+    rrect(d, 5, 13, 43, 40, 5)
+    line(d, [(8, 17.2), (40, 17.2)], 1.8, OFF)                 # lip
+    return im
+
+def palette():
+    im, d = canvas()
+    circle(d, 24, 24, 19.5)
+    circle(d, 31, 33, 6.4, OFF)                                 # thumb notch
+    poly(d, [(31, 33), (44, 30), (44, 44), (34, 44)], OFF)
+    for x, y in ((14, 21), (21, 13), (31, 13), (36.5, 21)):
+        circle(d, x, y, 3.3, OFF)
+    return im
+
+def gear():
+    im, d = canvas()
+    teeth, ro, ri = 8, 20.5, 15.5
+    pts = []
+    for i in range(teeth * 4):
+        a = 2 * math.pi * i / (teeth * 4) - math.pi / 2
+        r = ro if i % 4 in (0, 1) else ri
+        # soften: nudge the tooth corners in a little
+        pts.append((24 + r * math.cos(a), 24 + r * math.sin(a)))
+    poly(d, pts)
+    circle(d, 24, 24, 16.5)
+    circle(d, 24, 24, 7, OFF)
+    return im
+
+GLYPHS = [('mic', mic), ('notes', notes), ('music', music), ('map', maps), ('chat', chat),
+          ('compass', compass), ('backtrack', backtrack), ('folder', folder), ('palette', palette),
+          ('gear', gear)]
+
+def main():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    out = os.path.join(root, 'core', 'buddy_ui', 'icons', 'bui_glyphs.c')
+    small = [(n, f().resize((PX, PX), Image.BOX)) for n, f in GLYPHS]
+    with open(out, 'w') as c:
+        c.write('/* Generated by scripts/gen_icons.py: original Buddy glyphs, A8. Do not edit. */\n')
+        c.write('#include "lvgl.h"\n\n')
+        for n, im in small:
+            data = im.tobytes()
+            c.write('static const uint8_t %s_px[%d] = {\n' % (n, len(data)))
+            for i in range(0, len(data), 24):
+                c.write('    ' + ', '.join('0x%02x' % b for b in data[i:i + 24]) + ',\n')
+            c.write('};\n')
+            c.write('const lv_image_dsc_t bui_glyph_%s = {\n' % n)
+            c.write('    .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_A8, .w = %d, .h = %d, .stride = %d },\n' % (PX, PX, PX))
+            c.write('    .data_size = sizeof(%s_px), .data = %s_px,\n};\n\n' % (n, n))
+    print('wrote', out)
+    if len(sys.argv) > 1:
+        # preview: each glyph on a coloured squircle, at 2x
+        cols = [0xff453a, 0xff9f0a, 0xff375f, 0x30d158, 0x5e5ce6, 0x0a84ff, 0x40c8e0, 0x636366, 0xbf5af2, 0x636366]
+        D = 76 * 2
+        sheet = Image.new('RGB', (len(small) * (D + 16) + 16, D + 32), (0, 0, 0))
+        for i, (n, im) in enumerate(small):
+            c = cols[i]
+            plate = Image.new('RGB', (D, D), (c >> 16, c >> 8 & 255, c & 255))
+            m = Image.new('L', (D, D), 0); ImageDraw.Draw(m).rounded_rectangle((0, 0, D - 1, D - 1), radius=int(D * 0.23), fill=255)
+            g = im.resize((PX * 2, PX * 2), Image.NEAREST)
+            plate.paste((255, 255, 255), ((D - PX * 2) // 2, (D - PX * 2) // 2), g)
+            sheet.paste(plate, (16 + i * (D + 16), 16), m)
+        sheet.save(sys.argv[1])
+
+if __name__ == '__main__':
+    main()
