@@ -1,0 +1,150 @@
+#include "buddy_nmea.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#define MAX_FIELDS 20
+#define KNOTS_TO_MPS 0.514444f
+
+void buddy_nmea_init(buddy_nmea_t *p)
+{
+    memset(p, 0, sizeof(*p));
+}
+
+static int hex(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+}
+
+/* ddmm.mmmm (or dddmm.mmmm) and N/S/E/W to signed degrees. */
+static bool coord(const char *v, const char *hemi, double *out)
+{
+    if (!*v || !*hemi) {
+        return false;
+    }
+    double raw = strtod(v, NULL);
+    int deg = (int)(raw / 100.0);
+    double d = deg + (raw - deg * 100.0) / 60.0;
+    *out = *hemi == 'S' || *hemi == 'W' ? -d : d;
+    return true;
+}
+
+static void hms(const char *v, buddy_gps_fix_t *fix)
+{
+    if (strlen(v) >= 6) {
+        fix->hour = (uint8_t)((v[0] - '0') * 10 + v[1] - '0');
+        fix->min = (uint8_t)((v[2] - '0') * 10 + v[3] - '0');
+        fix->sec = (uint8_t)((v[4] - '0') * 10 + v[5] - '0');
+    }
+}
+
+static bool parse_rmc(char **f, int n, buddy_gps_fix_t *fix)
+{
+    if (n < 10) {
+        return false;
+    }
+    hms(f[1], fix);
+    fix->valid = f[2][0] == 'A';
+    if (fix->valid) {
+        coord(f[3], f[4], &fix->lat);
+        coord(f[5], f[6], &fix->lon);
+        fix->speed_mps = (float)atof(f[7]) * KNOTS_TO_MPS;
+        if (f[8][0]) {
+            fix->course_deg = (float)atof(f[8]);
+        }
+    }
+    if (strlen(f[9]) == 6) {
+        fix->day = (uint8_t)((f[9][0] - '0') * 10 + f[9][1] - '0');
+        fix->month = (uint8_t)((f[9][2] - '0') * 10 + f[9][3] - '0');
+        fix->year = (uint16_t)(2000 + (f[9][4] - '0') * 10 + f[9][5] - '0');
+    }
+    return true;
+}
+
+static bool parse_gga(char **f, int n, buddy_gps_fix_t *fix)
+{
+    if (n < 10) {
+        return false;
+    }
+    hms(f[1], fix);
+    bool have = f[6][0] && f[6][0] != '0';
+    fix->sats = (uint8_t)atoi(f[7]);
+    if (f[8][0]) {
+        fix->hdop = (float)atof(f[8]);
+    }
+    if (have) {
+        coord(f[2], f[3], &fix->lat);
+        coord(f[4], f[5], &fix->lon);
+        fix->alt_m = (float)atof(f[9]);
+    }
+    return true;
+}
+
+static bool finish(buddy_nmea_t *p, buddy_gps_fix_t *fix)
+{
+    p->line[p->len] = 0;
+    char *star = strrchr(p->line, '*');
+    if (!star || star[1] == 0 || star[2] == 0) {
+        p->bad++;
+        return false;
+    }
+    uint8_t sum = 0;
+    for (const char *c = p->line; c < star; c++) {
+        sum ^= (uint8_t)*c;
+    }
+    int hi = hex(star[1]), lo = hex(star[2]);
+    if (hi < 0 || lo < 0 || sum != (uint8_t)(hi << 4 | lo)) {
+        p->bad++;
+        return false;
+    }
+    p->good++;
+    *star = 0;
+
+    char *f[MAX_FIELDS];
+    int n = 0;
+    char *s = p->line;
+    f[n++] = s;
+    for (; *s && n < MAX_FIELDS; s++) {
+        if (*s == ',') {
+            *s = 0;
+            f[n++] = s + 1;
+        }
+    }
+    if (strlen(f[0]) != 5) {
+        return false;
+    }
+    const char *type = f[0] + 2;   /* past the talker */
+    if (!strcmp(type, "RMC")) {
+        return parse_rmc(f, n, fix);
+    }
+    if (!strcmp(type, "GGA")) {
+        return parse_gga(f, n, fix);
+    }
+    return false;
+}
+
+bool buddy_nmea_feed(buddy_nmea_t *p, char c, buddy_gps_fix_t *fix)
+{
+    if (c == '$') {
+        p->in_sentence = true;
+        p->len = 0;
+        return false;
+    }
+    if (!p->in_sentence) {
+        return false;
+    }
+    if (c == '\r' || c == '\n') {
+        p->in_sentence = false;
+        return finish(p, fix);
+    }
+    if (p->len >= sizeof(p->line) - 1) {
+        p->in_sentence = false;   /* too long to be NMEA: wait for the next '$' */
+        p->bad++;
+        return false;
+    }
+    p->line[p->len++] = c;
+    return false;
+}
