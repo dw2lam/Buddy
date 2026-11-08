@@ -940,7 +940,7 @@ index da6acf0..25074af 100644
  bool muse_settings_ble_on(void);
  /* StopWatch: false selects realtime PTT; true selects voice notes only. */
 diff --git a/esp32/components/muse/muse_settings_ui.c b/esp32/components/muse/muse_settings_ui.c
-index 20c46d3..f02a2d2 100644
+index 20c46d3..9c66772 100644
 --- a/esp32/components/muse/muse_settings_ui.c
 +++ b/esp32/components/muse/muse_settings_ui.c
 @@ -14,6 +14,11 @@
@@ -1300,7 +1300,7 @@ index 20c46d3..f02a2d2 100644
      note(list, "Power Muse off completely?");
      button(list, LV_SYMBOL_POWER "  Power off", COLOR_DANGER, on_power_off, NULL);
      button(list, "Cancel", COLOR_TEXT, on_back, NULL);
-@@ -1556,6 +1566,287 @@ static void build_power_page(lv_obj_t *tile)
+@@ -1556,6 +1566,288 @@ static void build_power_page(lv_obj_t *tile)
  
  /* ---------- Home ---------- */
  
@@ -1584,11 +1584,12 @@ index 20c46d3..f02a2d2 100644
 +    switch_row(list, "Lean with tilt", muse_settings_avatar_tilt(), on_tilt);
 +}
 +
-+static const page_t APPEARANCE = { &s_appearance, build_appearance_page };
++/* The list form of Appearance: the bench still opens it; the face editor replaced it on the 1.75. */
++__attribute__((unused)) static const page_t APPEARANCE = { &s_appearance, build_appearance_page };
  static const page_t WIFI = { &s_wifi, build_wifi_page };
  static const page_t HATCH = { &s_hatch, build_hatch_page };
  static const page_t BLE = { &s_ble, build_ble_page };
-@@ -1576,7 +1867,11 @@ static void on_camera(lv_event_t *e)
+@@ -1576,7 +1868,11 @@ static void on_camera(lv_event_t *e)
  static void build_home(lv_obj_t *tile)
  {
      lv_obj_t *list;
@@ -1601,7 +1602,7 @@ index 20c46d3..f02a2d2 100644
      row(list, LV_SYMBOL_WIFI, "Wi-Fi", &s_home_wifi, on_nav, (void *)&WIFI);
      row(list, LV_SYMBOL_HOME, "Muse", &s_home_hatch, on_nav, (void *)&HATCH);
      row(list, LV_SYMBOL_BLUETOOTH, "Bluetooth", &s_home_ble, on_nav, (void *)&BLE);
-@@ -1585,6 +1880,11 @@ static void build_home(lv_obj_t *tile)
+@@ -1585,6 +1881,11 @@ static void build_home(lv_obj_t *tile)
      } else {
          row(list, LV_SYMBOL_VOLUME_MAX, "Sound", &s_home_sound, on_nav, (void *)&SOUND);
      }
@@ -1613,7 +1614,7 @@ index 20c46d3..f02a2d2 100644
      row(list, LV_SYMBOL_EYE_CLOSE, "Sleep", &s_home_sleep, on_nav, (void *)&SLEEP);
      row(list, LV_SYMBOL_BATTERY_FULL, "Battery", &s_home_battery, on_nav, (void *)&BATTERY);
  #if CONFIG_MUSE_VIDEO
-@@ -1656,12 +1956,22 @@ void muse_settings_ui_build(lv_obj_t *tile)
+@@ -1656,12 +1957,22 @@ void muse_settings_ui_build(lv_obj_t *tile)
      show(s_home);
  }
  
@@ -1637,7 +1638,7 @@ index 20c46d3..f02a2d2 100644
      for (int i = 0; i < (int)(sizeof(NAMES) / sizeof(NAMES[0])); i++) {
          if (!strcmp(name, NAMES[i])) {
              s_bench_open = i;
-@@ -1673,7 +1983,7 @@ bool muse_settings_ui_bench_open(const char *name)
+@@ -1673,7 +1984,7 @@ bool muse_settings_ui_bench_open(const char *name)
  
  static void bench_open_pending(void)
  {
