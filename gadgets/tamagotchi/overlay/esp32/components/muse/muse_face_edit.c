@@ -25,6 +25,7 @@
 #include "muse_pixel_buddy.h"
 #include "muse_settings.h"
 #include "muse_ui.h"
+#include "src/misc/lv_area_private.h"   /* lv_area_is_point_on */
 
 typedef enum { FOCUS_AVATAR, FOCUS_RIM, FOCUS_STATUS } focus_t;
 
@@ -127,6 +128,7 @@ static const category_t CATS[] = {
 
 /* ---- the overlay ---- */
 
+static lv_obj_t *s_up, *s_down;
 static lv_obj_t *s_root, *s_title, *s_dots[CAT_COUNT], *s_pill, *s_value, *s_swatch, *s_done, *s_outline, *s_crown;
 static int s_cat;
 
@@ -238,18 +240,37 @@ static void step_cat(int d)
     show(true);
 }
 
-static void on_gesture(lv_event_t *e)
+/* Swipes are measured here, from where the finger went down to where it
+ * lifted, rather than by LVGL's gesture: that wants the finger still moving
+ * fast at every read, and a slow or hesitant swipe never counts. */
+#define SWIPE_PX 36
+static lv_point_t s_down_at;
+
+static void on_touch(lv_event_t *e)
 {
-    (void)e;
-    lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
-    if (dir == LV_DIR_LEFT) step_cat(1);
-    else if (dir == LV_DIR_RIGHT) step_cat(-1);
-    else if (dir == LV_DIR_TOP) step_value(1);
-    else if (dir == LV_DIR_BOTTOM) step_value(-1);
-    lv_indev_wait_release(lv_indev_active());
+    lv_indev_t *in = lv_indev_active();
+    if (!in) return;
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        lv_indev_get_point(in, &s_down_at);
+        return;
+    }
+    if (code != LV_EVENT_RELEASED) return;
+    lv_point_t up;
+    lv_indev_get_point(in, &up);
+    int dx = up.x - s_down_at.x, dy = up.y - s_down_at.y;
+    if (LV_ABS(dx) < SWIPE_PX && LV_ABS(dy) < SWIPE_PX) {
+        /* A tap: on the value, the next choice. */
+        lv_area_t a;
+        lv_obj_get_coords(s_pill, &a);
+        lv_area_increase(&a, 12, 12);
+        if (lv_area_is_point_on(&a, &up, 0)) step_value(1);
+        return;
+    }
+    if (LV_ABS(dx) > LV_ABS(dy)) step_cat(dx < 0 ? 1 : -1);   /* swipe left: the next category */
+    else step_value(dy < 0 ? 1 : -1);                        /* swipe up: the next choice */
 }
 
-static void on_pill(lv_event_t *e) { (void)e; step_value(1); }
 static void on_done(lv_event_t *e) { (void)e; muse_face_edit_close(); }
 
 static lv_obj_t *plain(lv_obj_t *parent)
@@ -273,8 +294,8 @@ void muse_face_edit_open(void)
     s_root = plain(face);
     lv_obj_set_size(s_root, lv_pct(100), lv_pct(100));
     lv_obj_add_flag(s_root, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_IGNORE_LAYOUT);
-    lv_obj_remove_flag(s_root, LV_OBJ_FLAG_GESTURE_BUBBLE);
-    lv_obj_add_event_cb(s_root, on_gesture, LV_EVENT_GESTURE, NULL);
+    lv_obj_add_event_cb(s_root, on_touch, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_root, on_touch, LV_EVENT_RELEASED, NULL);
     int w = lv_obj_get_width(face);
 
     s_outline = plain(s_root);
@@ -298,7 +319,7 @@ void muse_face_edit_open(void)
     }
 
     /* The value, on a translucent pill a finger can tap. */
-    s_pill = lv_button_create(s_root);
+    s_pill = lv_obj_create(s_root);
     lv_obj_remove_style_all(s_pill);
     lv_obj_set_size(s_pill, LV_SIZE_CONTENT, 48);
     lv_obj_set_style_pad_hor(s_pill, 20, 0);
@@ -310,12 +331,27 @@ void muse_face_edit_open(void)
     lv_obj_set_flex_align(s_pill, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(s_pill, 10, 0);
     lv_obj_align(s_pill, LV_ALIGN_BOTTOM_MID, 0, -80);
-    lv_obj_add_event_cb(s_pill, on_pill, LV_EVENT_CLICKED, NULL);
+    lv_obj_remove_flag(s_pill, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     s_swatch = plain(s_pill);
     lv_obj_set_size(s_swatch, 18, 18);
     lv_obj_set_style_radius(s_swatch, 9, 0);
     lv_obj_set_style_bg_opa(s_swatch, LV_OPA_COVER, 0);
     s_value = lv_label_create(s_pill);
+
+    /* A stacked up/down chevron at the pill's end, as a picker has: swipe up or down. */
+    lv_obj_t *col = plain(s_pill);
+    lv_obj_set_size(col, 16, 28);
+    s_up = lv_label_create(col);
+    lv_label_set_text(s_up, LV_SYMBOL_UP);
+    lv_obj_align(s_up, LV_ALIGN_TOP_MID, 0, -3);
+    s_down = lv_label_create(col);
+    lv_label_set_text(s_down, LV_SYMBOL_DOWN);
+    lv_obj_align(s_down, LV_ALIGN_BOTTOM_MID, 0, 3);
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t *c = i ? s_down : s_up;
+        lv_obj_set_style_text_font(c, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(c, lv_color_hex(0x8c8c8c), 0);
+    }
 
     s_done = lv_button_create(s_root);
     lv_obj_remove_style_all(s_done);

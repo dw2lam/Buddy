@@ -1665,7 +1665,7 @@ index 394a4fc..b7b554b 100644
  /* Bench screenshots: opens a settings page by name ("home", "wifi", "muse",
   * "ble", "sound", "sleep", "battery", "power") on the next tick. */
 diff --git a/esp32/components/muse/muse_ui.c b/esp32/components/muse/muse_ui.c
-index 2d617ea..067d1fc 100644
+index 2d617ea..05b45ff 100644
 --- a/esp32/components/muse/muse_ui.c
 +++ b/esp32/components/muse/muse_ui.c
 @@ -14,6 +14,10 @@
@@ -2066,7 +2066,7 @@ index 2d617ea..067d1fc 100644
          bool subpage = muse_settings_ui_in_subpage();
 -        s_swipe_enabled = !page || !subpage;
 +        bool apps = lv_tileview_get_tile_active(s_tv) == s_apps;
-+        s_swipe_enabled = (!page || !subpage) && !muse_drawer_in_app();
++        s_swipe_enabled = (!page || !subpage) && !muse_drawer_in_app() && !muse_face_edit_active();   /* the editor's swipes are its own */
          update_tileview_swipe();
 -        int shown = page * 2 + subpage;
 +        int shown = apps ? 4 : page * 2 + subpage;
