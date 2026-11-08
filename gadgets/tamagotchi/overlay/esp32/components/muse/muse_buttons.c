@@ -29,6 +29,7 @@
 #include "muse_board.h"
 #include "muse_state.h"
 #include "muse_ui.h"
+#include "muse_face_edit.h"
 
 static const char *const NAMES[] = { "home", "apps", "record" };
 static const int PINS[] = { BUDDY_BUTTON_GPIO_A, 43, 44 };
@@ -42,6 +43,7 @@ static void act(int i)
     muse_state_poke();      /* wakes the screen */
     muse_board->display_lock(-1);
     if (i == 0) {
+        muse_face_edit_close();
         muse_drawer_close_app();
         muse_ui_show_face();
     } else if (i == 1) {

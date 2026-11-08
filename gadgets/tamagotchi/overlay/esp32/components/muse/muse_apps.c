@@ -15,6 +15,7 @@
  */
 
 #include "muse_apps.h"
+#include "muse_face_edit.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -963,7 +964,7 @@ static void map_close(void)
 /* ---------- Shortcuts ---------- */
 
 static void open_settings(void) { muse_ui_open_settings(NULL); }
-static void open_appearance(void) { muse_ui_open_settings("appearance"); }
+static void open_appearance(void) { muse_face_edit_open(); }
 static void open_muse(void) { muse_ui_show_face(); }
 
 static const muse_app_t APPS[] = {

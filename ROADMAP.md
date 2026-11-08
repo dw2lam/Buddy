@@ -22,6 +22,10 @@ Tested by driving the real UI with simulated touch and GPS, on the board:
 - Voice glow: Flow and Beam looks, five palettes, round the rim while listening, thinking and speaking
 - App icons: original glyph set (`scripts/gen_icons.py`), drawn into the theme's plates
 - Stock Muse avatar kept as a choice, with its own preview
+- Watch-style navigation: face, apps below it, Settings beside the apps; every app opens from the drawer and goes back to it
+- Face editor over the live face (Style app, Settings > Appearance, or a long press off the avatar): 10 categories, swipe between them, swipe or tap to change
+- Subtle home controls: thin mute, mic and power glyphs with no plates
+- New York legible: cut at each size's own optical size (the variable font's default is its hairline display cut)
 
 ## Needs real hardware to confirm
 

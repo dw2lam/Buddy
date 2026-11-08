@@ -3,7 +3,7 @@
 Fonts are bitmapped into C once, at build time. Output is gitignored: SF and New
 York may only be used on Apple platforms, so generated files are for your own
 device and must not be published. Needs npx."""
-import os, subprocess, sys
+import os, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, 'core/buddy_ui/fonts/custom')
@@ -16,28 +16,59 @@ FAMILIES = [
     ('SF Pro', 'sf', {'regular': '/Library/Fonts/SF-Pro-Text-Regular.otf',
                       'semibold': '/Library/Fonts/SF-Pro-Text-Semibold.otf',
                       'bold': '/Library/Fonts/SF-Pro-Display-Bold.otf'}),
-    ('New York', 'ny', {'regular': '/System/Library/Fonts/NewYork.ttf',
-                        'semibold': '/System/Library/Fonts/NewYork.ttf',
-                        'bold': '/System/Library/Fonts/NewYork.ttf'}),
+    # A variable font: (file, weight). Its default optical size is 256, the
+    # hairline display cut, which all but vanishes at 13 to 20 px on a dark
+    # screen, so each size is cut at its own optical size, and body text a step
+    # heavier than Regular for the same reason.
+    ('New York', 'ny', {'regular': ('/System/Library/Fonts/NewYork.ttf', 500),
+                        'semibold': ('/System/Library/Fonts/NewYork.ttf', 620),
+                        'bold': ('/System/Library/Fonts/NewYork.ttf', 720)}),
 ]
+VERSION = 2   # bump to regenerate everything
+
+_cache = tempfile.mkdtemp(prefix='buddy-fonts-')
+
+
+def font_file(spec, px):
+    """A static font for this size: the file itself, or a variable font cut at
+    (opsz = px, wght) with fontTools."""
+    if isinstance(spec, str):
+        return spec
+    path, wght = spec
+    from fontTools.ttLib import TTFont
+    from fontTools.varLib import instancer
+    out = os.path.join(_cache, f'{os.path.basename(path)}-{px}-{wght}.ttf')
+    if not os.path.exists(out):
+        f = TTFont(path)
+        axes = {a.axisTag: a for a in f['fvar'].axes}
+        loc = {'wght': wght}
+        if 'opsz' in axes:
+            loc['opsz'] = max(axes['opsz'].minValue, min(float(px), axes['opsz'].maxValue))
+        if 'GRAD' in axes:
+            loc['GRAD'] = axes['GRAD'].defaultValue
+        instancer.instantiateVariableFont(f, loc, inplace=True)
+        f.save(out)
+    return out
 
 os.makedirs(OUT, exist_ok=True)
 rows, decl = [], []
 for name, key, files in FAMILIES:
-    if not all(os.path.exists(f) for f in files.values()):
+    if not all(os.path.exists(f if isinstance(f, str) else f[0]) for f in files.values()):
         print('skipping', name)
         continue
     syms = []
     for style, px, weight, mont in STYLES:
         sym = f'buddy_font_{key}_{style}'
         out = os.path.join(OUT, sym + '.c')
-        if not os.path.exists(out):
-            subprocess.run(['npx', '-y', 'lv_font_conv@1.5.3', '--font', files[weight], '-r', RANGE, '--size', str(px),
+        stamp = out + '.v'
+        if not os.path.exists(out) or not os.path.exists(stamp) or open(stamp).read() != str(VERSION):
+            subprocess.run(['npx', '-y', 'lv_font_conv@1.5.3', '--font', font_file(files[weight], px), '-r', RANGE, '--size', str(px),
                             '--bpp', '4', '--format', 'lvgl', '--no-compress', '--lv-font-name', sym,
                             '--lv-fallback', f'lv_font_montserrat_{mont}', '-o', out], check=True)
+            open(stamp, 'w').write(str(VERSION))
         syms.append('&' + sym)
         decl.append(f'extern const lv_font_t {sym};')
     rows.append('    { "%s", { %s } },' % (name, ', '.join(syms)))
 with open(os.path.join(OUT, 'buddy_fonts_custom.h'), 'w') as f:
     f.write('#pragma once\n' + '\n'.join(decl) + '\n#define BUDDY_FONTS_CUSTOM \\\n' + ' \\\n'.join(rows) + '\n')
-print(len(rows), 'families,', sum(os.path.getsize(os.path.join(OUT, x)) for x in os.listdir(OUT)) // 1024, 'KB source')
+print(len(rows), 'families,', sum(os.path.getsize(os.path.join(OUT, x)) for x in os.listdir(OUT) if x.endswith('.c')) // 1024, 'KB source')
