@@ -23,7 +23,8 @@ Tested by driving the real UI with simulated touch and GPS, on the board:
 - App icons: original glyph set (`scripts/gen_icons.py`), drawn into the theme's plates
 - Stock Muse avatar kept as a choice, with its own preview
 - Watch-style navigation: face, apps below it, Settings beside the apps; every app opens from the drawer and goes back to it
-- Face editor over the live face (Style app, Settings > Appearance, or a long press off the avatar): 10 categories, swipe between them, swipe or tap to change
+- Face editor over the live face (hold the avatar, the Style app, or Settings > Appearance): swipes follow the finger; left/right slides the category ribbon, up/down slides the avatar out and the next in over a choice wheel; Theme is a preset section of its own, the rest list real choices only
+- Always on (Settings > Sleep): asleep, the face stays up, dim, with the avatar dozing; Wake on motion: picking it up wakes the screen (QMI8658 move detection)
 - Subtle home controls: thin mute, mic and power glyphs with no plates
 - New York legible: cut at each size's own optical size (the variable font's default is its hairline display cut)
 

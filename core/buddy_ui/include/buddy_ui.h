@@ -48,6 +48,7 @@ typedef struct {
     uint32_t separator, fill;       /* fill: off switches, tracks */
     uint32_t red, orange, green, blue;
     uint32_t tint;                  /* default accent */
+    const char *tint_name;          /* what to call it beside the named accents */
     uint32_t toggle_on;             /* 0: the accent */
     /* Shape */
     int16_t radius_row, radius_control;

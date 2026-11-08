@@ -14,6 +14,7 @@ typedef struct {
     int hz;                     /* poll rate; 0 means 25 */
     bool (*paused)(void);       /* optional: skip polling while true (screen off) */
     bool stack_in_psram;
+    void (*on_move)(void);      /* optional: called (on the IMU task) as a move is counted */
 } buddy_imu_config_t;
 
 esp_err_t buddy_imu_start(const buddy_imu_config_t *config);
@@ -25,3 +26,6 @@ void buddy_imu_accel(float out[3]);
 void buddy_imu_raw(float out[3]);
 /* Shakes since start: jolts well beyond gravity, at most one per 0.4 s. */
 uint32_t buddy_imu_shakes(void);
+/* Moves since start: the board picked up, turned or knocked, measured against
+ * where it has rested the last second or so. At most one per 0.3 s. */
+uint32_t buddy_imu_moves(void);

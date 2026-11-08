@@ -24,6 +24,7 @@
 #include <math.h>
 #include "muse_mem.h"
 #include "muse_pixel_buddy.h"
+#include "muse_ui.h"
 #include "muse_settings.h"
 
 /* The original pixel renderer, built under these names (CMakeLists.txt). */
@@ -150,7 +151,9 @@ void muse_pixel_render(const muse_pose_t *pose)
         [MUSE_MODE_SPEAKING] = BUDDY_AV_SPEAKING, [MUSE_MODE_ERROR] = BUDDY_AV_ERROR,
         [MUSE_MODE_OFF] = BUDDY_AV_SLEEPING,
     };
-    buddy_avatar_set_state(s_av, pose->working > 0 ? BUDDY_AV_WORKING : STATES[pose->mode]);
+    buddy_avatar_set_state(s_av, muse_ui_dim()           ? BUDDY_AV_SLEEPING   /* always on, dozing */
+                                 : pose->working > 0 ? BUDDY_AV_WORKING
+                                                     : STATES[pose->mode]);
     if (s_music_bpm <= 0) {
         buddy_avatar_set_level(s_av, pose->level);
     }

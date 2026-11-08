@@ -28,7 +28,8 @@ static i2c_master_dev_handle_t s_dev;
 static buddy_imu_config_t s_cfg;
 static volatile bool s_ready;
 static float s_lp[3] = { 0, 0, 1 }, s_raw[3] = { 0, 0, 1 };
-static volatile uint32_t s_shakes;
+static volatile uint32_t s_shakes, s_moves;
+#define MOVE_G 0.08f        /* off the resting reading, two reads running */
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 
 static esp_err_t rd(uint8_t reg, uint8_t *buf, size_t n)
@@ -75,11 +76,16 @@ static void poll_task(void *arg)
     const TickType_t period = pdMS_TO_TICKS(1000 / s_cfg.hz);
     const float k = 1 - expf(-(1.0f / s_cfg.hz) * 6);   /* ~170 ms smoothing */
     float last_mag = 1;
-    TickType_t last_shake = 0, wake = xTaskGetTickCount();
+    const float kr = 1 - expf(-(1.0f / s_cfg.hz) / 1.2f);   /* where it rests: ~1.2 s */
+    float rest[3] = { 0, 0, 1 };
+    bool was_paused = true;
+    int over = 0;
+    TickType_t last_shake = 0, last_move = 0, wake = xTaskGetTickCount();
     int fails = 0;
     for (;;) {
         vTaskDelayUntil(&wake, period);
         if (s_cfg.paused && s_cfg.paused()) {
+            was_paused = true;
             continue;
         }
         uint8_t b[6];
@@ -103,6 +109,19 @@ static void poll_task(void *arg)
             last_shake = now;
         }
         last_mag = mag;
+        if (was_paused) {
+            /* Back from a pause: wherever it is now is where it rests. */
+            memcpy(rest, a, sizeof(rest));
+            was_paused = false;
+        }
+        float dx = a[0] - rest[0], dy = a[1] - rest[1], dz = a[2] - rest[2];
+        over = sqrtf(dx * dx + dy * dy + dz * dz) > MOVE_G ? over + 1 : 0;
+        if (over >= 2 && now - last_move > pdMS_TO_TICKS(300)) {
+            s_moves++;
+            last_move = now;
+            if (s_cfg.on_move) s_cfg.on_move();
+        }
+        for (int i = 0; i < 3; i++) rest[i] += (a[i] - rest[i]) * kr;
         taskENTER_CRITICAL(&s_lock);
         for (int i = 0; i < 3; i++) {
             s_raw[i] = a[i];
@@ -163,3 +182,5 @@ void buddy_imu_raw(float out[3])
 }
 
 uint32_t buddy_imu_shakes(void) { return s_shakes; }
+
+uint32_t buddy_imu_moves(void) { return s_moves; }
