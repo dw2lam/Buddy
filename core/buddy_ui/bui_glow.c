@@ -32,6 +32,9 @@ void bui_glow_set(bui_glow_t *g, bui_glow_mode_t mode, float level, uint32_t acc
 #include "esp_heap_caps.h"
 #include "src/draw/lv_image_decoder_private.h"   /* the decoder's dsc */
 #include "src/misc/lv_area_private.h"            /* lv_area_intersect */
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
 #define GLOW_ALLOC(n) heap_caps_calloc(1, (n), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 #define GLOW_FREE heap_caps_free
 #endif
@@ -371,7 +374,8 @@ void bui_glow_render(const bui_glow_t *g, uint16_t *dst, int stride, int x1, int
 /* ---- LVGL: an image whose pixels a decoder makes strip by strip ----
  * Drawn only in slabs of the band, so nothing under Muse is touched. */
 
-#define SLAB_ROWS 26
+volatile int bui_glow_slab = 26;   /* rows per slab of the band; bench-tunable */
+#define SLAB_ROWS bui_glow_slab
 #define STRIP_ROWS 16
 #define STRIPS LV_DRAW_SW_DRAW_UNIT_CNT
 
@@ -525,7 +529,118 @@ lv_obj_t *bui_glow_obj(lv_obj_t *parent, bui_glow_t *g)
 
 volatile int bui_glow_debug;   /* bench: 1 skips the render, 2 the redraw */
 
+/* ---- Direct: past LVGL, straight to the panel ----
+ * LVGL draws into PSRAM bands and copies them out; for the rim that is most
+ * of a frame. When nothing else shows on the rim, the host can take the
+ * band's rectangles itself (bui_glow_set_direct): a task sends each one with
+ * pixels made straight into the panel's buffers, from a copy of the colours,
+ * while LVGL draws Muse. A rectangle the host says is in use (Muse, a
+ * caption) still goes through LVGL. */
+
+static bui_glow_send_fn s_send;
+static bui_glow_busy_fn s_busy;
+static SemaphoreHandle_t s_go;
+static uint16_t *s_lut_copy;
+static volatile int s_send_half = -1;      /* the half queued for the task */
+static volatile bool s_sending;
+static lv_area_t s_send_rects[24];
+static volatile int s_send_n;
+static lv_area_t s_obj_coords;
+
+typedef struct {
+    int x1, y1;
+} fill_arg_t;
+
+/* Rows of a rectangle in the panel's byte order (RGB565, bytes swapped). */
+static void fill_rows(uint8_t *dst, int stride, int row, int rows, void *arg)
+{
+    const fill_arg_t *a = arg;
+    const bui_glow_t *g = s_g;
+    int w = stride / 2;
+    for (int r = 0; r < rows; r++) {
+        int y = a->y1 + row + r - s_obj_coords.y1;
+        uint16_t *out = (uint16_t *)(dst + (size_t)r * stride);
+        const uint16_t *m = &g->map[y * g->d + (a->x1 - s_obj_coords.x1)];
+        for (int x = 0; x < w; x++) {
+            uint16_t v = m[x];
+            uint16_t c = v == OUTSIDE ? 0 : s_lut_copy[v];
+            out[x] = (uint16_t)(c >> 8 | c << 8);
+        }
+    }
+}
+
+static void send_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        xSemaphoreTake(s_go, portMAX_DELAY);
+        memcpy(s_lut_copy, s_g->lut, (size_t)GLOW_ANG * DEPTHS * 2);
+        int n = s_send_n;
+        for (int i = 0; i < n; i++) {
+            fill_arg_t fa = { s_send_rects[i].x1, s_send_rects[i].y1 };
+            s_send(s_send_rects[i].x1, s_send_rects[i].y1, s_send_rects[i].x2 + 1, s_send_rects[i].y2 + 1,
+                   fill_rows, &fa);
+        }
+        s_sending = false;
+    }
+}
+
+bool bui_glow_set_direct(bui_glow_send_fn send, bui_glow_busy_fn busy)
+{
+    if (s_go) return true;
+    s_lut_copy = heap_caps_malloc((size_t)GLOW_ANG * DEPTHS * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_go = xSemaphoreCreateBinary();
+    if (!s_lut_copy || !s_go ||
+        xTaskCreateWithCaps(send_task, "glow_send", 3072, NULL, 4, NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        return false;
+    }
+    s_send = send;
+    s_busy = busy;
+    return true;
+}
+
+/* The half's rectangles, even-aligned for the panel; those the host is using
+ * go to LVGL instead. Returns how many are for the task. */
+static int plan_direct(lv_obj_t *obj, float depth, int half)
+{
+    lv_area_t c;
+    lv_obj_get_coords(obj, &c);
+    s_obj_coords = c;
+    lv_obj_t *parent = lv_obj_get_parent(obj);
+    int32_t dpx = (int32_t)ceilf(depth) + 2;
+    if (dpx > GLOW_BAND) dpx = GLOW_BAND;
+    int32_t mid = c.y1 + (c.y2 - c.y1 + 1) / 2;
+    int32_t from = half == 1 ? mid : c.y1, to = half == 0 ? mid - 1 : c.y2;
+    int n = 0;
+    for (int32_t y = from; y <= to; y += SLAB_ROWS) {
+        lv_area_t p[2];
+        int k = band_pieces(&c, y, LV_MIN(y + SLAB_ROWS - 1, to), dpx, p);
+        for (int i = 0; i < k; i++) {
+            lv_area_t a = p[i];
+            a.x1 = LV_MAX(a.x1, c.x1) & ~1;
+            a.y1 = a.y1 & ~1;
+            a.x2 = LV_MIN(a.x2, c.x2) | 1;
+            a.y2 = a.y2 | 1;
+            if (a.x2 > c.x2) a.x2 = c.x2;
+            if (a.y2 > c.y2) a.y2 = c.y2;
+            if (s_busy && s_busy(&a)) {
+                lv_obj_invalidate_area(parent, &a);
+            } else if (n < (int)(sizeof(s_send_rects) / sizeof(s_send_rects[0]))) {
+                s_send_rects[n++] = a;
+            } else {
+                lv_obj_invalidate_area(parent, &a);
+            }
+        }
+    }
+    return n;
+}
+
 void bui_glow_tick(lv_obj_t *obj, float dt)
+{
+    bui_glow_tick_ex(obj, dt, false);
+}
+
+void bui_glow_tick_ex(lv_obj_t *obj, float dt, bool direct)
 {
     if (!obj || !s_g) return;
     if (bui_glow_debug & 1) {
@@ -533,6 +648,9 @@ void bui_glow_tick(lv_obj_t *obj, float dt)
         if (!(bui_glow_debug & 2)) invalidate_band(obj, GLOW_BAND, 2);
         return;
     }
+    direct = direct && s_go;
+    /* The task still on the last half: build nothing new until it's done. */
+    if (direct && s_sending) return;
     s_half ^= 1;
     s_g->half = s_half;
     if (bui_glow_step(s_g, dt)) {
@@ -540,13 +658,22 @@ void bui_glow_tick(lv_obj_t *obj, float dt)
         s_dark = !s_g->lit;
         float now = bui_glow_reach_half(s_g, s_half);
         if (!s_g->lit) {
-            /* Gone dark: clear both halves at once. */
+            /* Gone dark: clear both halves at once, through LVGL. */
             invalidate_band(obj, fmaxf(s_band_prev[0], s_band_prev[1]), 2);
             s_band_prev[0] = s_band_prev[1] = 0;
             return;
         }
-        invalidate_band(obj, fmaxf(now, s_band_prev[s_half]), s_half);
+        float depth = fmaxf(now, s_band_prev[s_half]);
         s_band_prev[s_half] = now;
+        if (direct) {
+            s_send_n = plan_direct(obj, depth, s_half);
+            if (s_send_n) {
+                s_sending = true;
+                xSemaphoreGive(s_go);
+            }
+        } else {
+            invalidate_band(obj, depth, s_half);
+        }
     }
 }
 #endif

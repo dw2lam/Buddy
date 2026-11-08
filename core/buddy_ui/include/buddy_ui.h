@@ -163,4 +163,13 @@ float bui_glow_reach_half(const bui_glow_t *g, int half);
 /* An object over parent's centre that shows it; call bui_glow_tick each frame. */
 lv_obj_t *bui_glow_obj(lv_obj_t *parent, bui_glow_t *g);
 void bui_glow_tick(lv_obj_t *obj, float dt);
+/* Straight to the panel when nothing else shows on the rim (see bui_glow.c).
+ * send draws (x1, y1)-(x2, y2), end exclusive, calling fill for its rows in the
+ * panel's byte order, and returns once sent; busy says a rectangle (inclusive)
+ * has something else on it, so LVGL draws that one. */
+typedef void (*bui_glow_fill_fn)(uint8_t *dst, int stride, int row, int rows, void *arg);
+typedef void (*bui_glow_send_fn)(int x1, int y1, int x2, int y2, bui_glow_fill_fn fill, void *arg);
+typedef bool (*bui_glow_busy_fn)(const lv_area_t *area);
+bool bui_glow_set_direct(bui_glow_send_fn send, bui_glow_busy_fn busy);
+void bui_glow_tick_ex(lv_obj_t *obj, float dt, bool direct);
 

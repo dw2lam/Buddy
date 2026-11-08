@@ -38,7 +38,7 @@ Tested by driving the real UI with simulated touch and GPS, on the board:
 - [ ] Real compass heading while standing still (needs a magnetometer, see below)
 - [ ] Editorial New and Neue Montreal, once their font files are here (`scripts/gen_fonts.py`)
 - [ ] Pet behaviours for the gadget (original, to be designed)
-- [ ] Glow at 60 fps: it runs at about 30 while lit (see Feature notes)
+- [ ] Glow at a steady 60 fps: 40 to 50 while lit now (see Feature notes)
 - [ ] AirPlay 2 receiver, after [airplay-esp32](https://github.com/rbouteiller/airplay-esp32) (see Feature notes)
 - [ ] Weather: now and next hours on a face or app (see Feature notes)
 
@@ -73,12 +73,14 @@ module's real rating and decide how to power it before wiring.
 
 GPIO 1, 2 and 3 belong to the microSD slot.
 
-**Glow speed.** The panel refreshes every 17 ms and frames are timed to its scan,
-so the frame rate steps 60, 30, 20. The avatar alone takes about 13 ms, and the
-glow's band costs wire time (about 80 us per KB to the panel) plus holds for the
-scan, so a lit glow lands on 30. Done so far: a strip decoder (no frame
-buffer), half the rim per frame, a 34 px band. Next to try: skipping the scan
-hold for the glow's writes (soft light can't show a tear), fewer, taller writes.
+**Glow speed.** The panel refreshes every 17 ms; the avatar alone takes about
+13 ms of drawing. Through LVGL the lit glow ran at 24 to 30 fps: LVGL draws into
+PSRAM bands and copies them out, and the rim is most of a frame's pixels. The
+glow now goes straight to the panel (`bui_glow_set_direct` over
+`muse_lcd_bands_frame`) whenever nothing else is on the rim: 40 fps listening,
+50 thinking and speaking, 60 idle. Rectangles with Muse or a caption on them
+still go through LVGL. Left to try: a cheaper listening pose for the avatar
+(its 15 ms is what keeps listening at 40).
 
 **AirPlay.** [rbouteiller/airplay-esp32](https://github.com/rbouteiller/airplay-esp32)
 makes an ESP32-S3 an AirPlay 2 speaker (ALAC/AAC, PlatformIO, ESP-IDF 5.5+). Its
