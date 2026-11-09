@@ -110,8 +110,13 @@ static float shape_r(shape_t s, float a)
     case SHAPE_BLOOM: return 0.86f + 0.14f * cosf(5 * (a + PI / 2));
     case SHAPE_SPARK: { float w = cosf(5 * (a + PI / 2)); return 0.8f + 0.2f * w + 0.04f * w * w; }
     case SHAPE_BEAN: return (1.0f + 0.1f * n) * (1 - 0.06f * cosf(2 * a + 0.5f));
-    case SHAPE_WISP:
-        return n < 0 ? 1.0f : 1.02f + 0.12f * n + 0.07f * n * cosf(7 * a);
+    case SHAPE_WISP: {
+        /* The skirt eased in from the sides (smoothstep), so it meets the round
+         * head with no step or kink: a plain switch at the horizon left a ledge. */
+        if (n <= 0) return 1.0f;
+        float e = n * n * (3 - 2 * n);
+        return 1.0f + 0.14f * e + 0.07f * e * cosf(7 * a);
+    }
     case SHAPE_KIT:
         return 0.88f + 0.42f * bump(a, -PI / 2 - 0.66f, 0.42f) + 0.42f * bump(a, -PI / 2 + 0.66f, 0.42f);
     case SHAPE_HEX: {
