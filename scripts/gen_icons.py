@@ -253,6 +253,34 @@ def keyboard():
     rrect(d, 15, 29, 33, 31.6, 1.2)
     return im
 
+def car():
+    im, d = canvas()
+    poly(d, [(9, 24), (14, 13), (34, 13), (39, 24)])          # roof
+    poly(d, [(15.5, 15.5), (32.5, 15.5), (36, 23), (12, 23)], OFF)   # windows
+    rrect(d, 5, 23, 43, 35, 4)                                 # body
+    circle(d, 13, 29, 2.6, OFF); circle(d, 35, 29, 2.6, OFF)   # lights
+    rrect(d, 8, 33, 15, 40, 2); rrect(d, 33, 33, 40, 40, 2)   # wheels
+    return im
+
+def walk():
+    im, d = canvas()
+    circle(d, 26, 7.5, 4)                                       # head
+    line(d, [(25, 14), (22, 27)], 4.4)                          # body
+    line(d, [(24, 17), (17, 22), (14, 27)], 3)                  # back arm
+    line(d, [(24, 17), (30, 22), (34, 21)], 3)                  # front arm
+    line(d, [(22, 27), (17, 35), (13, 42)], 3.4)                # back leg
+    line(d, [(22, 27), (28, 34), (29, 42)], 3.4)                # front leg
+    return im
+
+def bike():
+    im, d = canvas()
+    ring(d, 11, 31, 8, 2.8); ring(d, 37, 31, 8, 2.8)            # wheels
+    line(d, [(11, 31), (19, 18), (32, 18), (37, 31)], 2.8)      # frame
+    line(d, [(11, 31), (23, 31), (32, 18)], 2.8)
+    line(d, [(19, 18), (17, 13)], 2.8); line(d, [(14, 13), (21, 13)], 2.8)   # seat
+    line(d, [(32, 18), (31, 11), (35, 11)], 2.8)                # bars
+    return im
+
 def cloud():
     im, d = canvas()
     for cx, cy, r in ((17, 28, 8), (26, 21, 10.5), (34, 28, 8)):
@@ -281,7 +309,8 @@ def sun():
 
 SMALL = [('speaker', speaker), ('speaker_off', speaker_off), ('mic_line', mic_line), ('power', power),
          ('wifi', wifi), ('moon', moon), ('airplay', airplay), ('aod', aod), ('torch', torch), ('sun', sun),
-         ('clock', clock), ('calendar', calendar), ('cloud', cloud), ('keyboard', keyboard)]
+         ('clock', clock), ('calendar', calendar), ('cloud', cloud), ('keyboard', keyboard),
+         ('car', car), ('walk', walk), ('bike', bike)]
 SMALL_PX = 28
 
 GLYPHS = [('mic', mic), ('notes', notes), ('music', music), ('map', maps), ('chat', chat),

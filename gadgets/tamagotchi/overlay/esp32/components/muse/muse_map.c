@@ -33,6 +33,7 @@
 #include "muse_board.h"
 #include "muse_clock.h"
 #include "muse_locate.h"
+#include "muse_nav.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
 
 #define MAP_DIR "/sdcard/Maps"
@@ -93,6 +94,7 @@ static bool s_follow = true, s_night;
  * aside meanwhile, as a watch's do; LVGL draws the page again once it stops.
  */
 static bool s_pressed, s_direct;
+static int s_drag_px;                 /* how far this press has moved: a long press only if barely */
 static uint16_t s_land_sw;            /* the land colour in the panel's byte order */
 #define GRID 5                         /* tiles round the centre, for a zoom out */
 static struct {
@@ -319,7 +321,7 @@ static void loader_task(void *arg)
             /* The least recently drawn slot not drawn this frame. */
             for (int k = 0; k < SLOTS; k++) {
                 slot_t *c = &s_slot[k];
-                if (c->state == 1 || (c->state == 2 && c->used + 1 >= s_frame)) continue;
+                if (c->state == 1 || (c->state == 2 && c->used == s_frame)) continue;   /* on screen now */
                 if (!slot || !c->state || (slot->state && c->used < slot->used)) slot = c;
             }
             if (slot) {
@@ -354,7 +356,6 @@ static void loader_task(void *arg)
 
 static void compose(void)
 {
-    s_frame++;
     static bool said;
     if (!said) {
         said = true;
@@ -364,6 +365,7 @@ static void compose(void)
     int tx0 = left >> 8, ty0 = top >> 8, tx1 = (left + s_w - 1) >> 8, ty1 = (top + s_h - 1) >> 8;
     slot_t *tiles[3][3] = { { 0 } };
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_frame++;   /* under the lock: the loader never takes a slot between this and marking it drawn */
     s_nwant = 0;
     int budget = SLOTS;   /* the ring gets what the view leaves, so they don't evict each other in turn */
     for (int ty = ty0; ty <= ty1 && ty - ty0 < 3; ty++) {
@@ -415,6 +417,7 @@ static void compose(void)
             lv_obj_remove_flag(img, LV_OBJ_FLAG_HIDDEN);
         }
     }
+    muse_nav_view(s_z, s_cx, s_cy, s_w, s_h);
 }
 
 static inline uint16_t sw16(uint16_t v) { return (uint16_t)(v << 8 | v >> 8); }
@@ -470,7 +473,6 @@ static void fill_direct(uint8_t *dst, int stride, int row, int rows, void *arg)
  * eviction while drawn; missing ones are asked for. */
 static void plan_direct(double cx, double cy, double scale)
 {
-    s_frame++;
     s_d.cx = cx;
     s_d.cy = cy;
     s_d.scale = scale;
@@ -479,6 +481,7 @@ static void plan_direct(double cx, double cy, double scale)
     s_d.ty0 = cty - GRID / 2;
     int reach = scale >= 1 ? 1 : 2;   /* a 3x3 is enough unless zooming out */
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_frame++;
     s_nwant = 0;
     for (int gy = 0; gy < GRID; gy++) {
         for (int gx = 0; gx < GRID; gx++) {
@@ -623,8 +626,19 @@ static void on_drag(lv_event_t *e)
     lv_indev_get_vect(lv_indev_active(), &v);
     if (c == LV_EVENT_PRESSED) {
         s_pressed = true;
+        s_drag_px = 0;
         s_vx = s_vy = 0;
+    } else if (c == LV_EVENT_LONG_PRESSED) {
+        if (s_drag_px < 12 && !s_direct) {
+            /* Directions to the spot under the finger. */
+            lv_point_t p;
+            lv_indev_get_point(lv_indev_active(), &p);
+            double n = (double)(TILE << s_z), x = s_cx - s_w / 2 + p.x, y = s_cy - s_h / 2 + p.y;
+            double lon = x / n * 360.0 - 180.0, lat = atan(sinh(M_PI * (1 - 2 * y / n))) * 180.0 / M_PI;
+            muse_nav_pin(lat, lon);
+        }
     } else if (c == LV_EVENT_PRESSING) {
+        s_drag_px += abs(v.x) + abs(v.y);
         if (v.x || v.y) {
             s_cx -= v.x;
             s_cy -= v.y;
@@ -632,7 +646,7 @@ static void on_drag(lv_event_t *e)
             s_vy = s_vy * 0.5f + v.y * 0.5f;
             s_follow = false;
             s_dirty = true;
-            if (muse_board->draw_frame && !s_zoom_dz) s_direct = true;
+            if (muse_board->draw_frame && !s_zoom_dz && s_drag_px > 6) s_direct = true;
         }
     } else if (c == LV_EVENT_RELEASED || c == LV_EVENT_PRESS_LOST) {
         s_pressed = false;
@@ -672,6 +686,24 @@ static bool is_night(void)
         set = w.sunset_min;
     }
     return m < rise || m >= set;
+}
+
+/* Where directions start: here if known to 2 km, else the weather's place. */
+static bool nav_origin(double *lat, double *lon, bool *precise)
+{
+    float acc;
+    if (where(lat, lon, &acc) && acc < 2000) {
+        *precise = acc < 300;
+        return true;
+    }
+    static buddy_weather_t w;
+    if (buddy_weather_get(&w) && (w.lat || w.lon)) {
+        *lat = w.lat;
+        *lon = w.lon;
+        *precise = false;
+        return true;
+    }
+    return false;
 }
 
 void muse_map_build(lv_obj_t *page)
@@ -715,6 +747,7 @@ void muse_map_build(lv_obj_t *page)
     lv_obj_add_event_cb(s_img, on_drag, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(s_img, on_drag, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(s_img, on_drag, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(s_img, on_drag, LV_EVENT_LONG_PRESSED, NULL);
     lv_obj_add_event_cb(s_img, on_drag, LV_EVENT_PRESS_LOST, NULL);
     for (int i = 0; i < 3; i++) {
         for (int j = 0; j < 3; j++) {
@@ -750,6 +783,7 @@ void muse_map_build(lv_obj_t *page)
     lv_obj_align(bui_round_button(page, LV_SYMBOL_MINUS, 54, btn_bg, btn_fg, on_zoom, (void *)-1), LV_ALIGN_CENTER, 178, 34);
     s_attr = bui_text(page, BUI_CAPTION, s_night ? 0x8e8e93 : 0x6c6c70, "\xC2\xA9 OpenStreetMap");
     lv_obj_align(s_attr, LV_ALIGN_BOTTOM_MID, 0, -14);
+    muse_nav_build(page, s_night, nav_origin);
 
     /* Where to start: here (GPS, else the Wi-Fi fix), else the weather's
      * place, else the pack's middle. */
@@ -791,12 +825,14 @@ void muse_map_build(lv_obj_t *page)
 void muse_map_tick(void)
 {
     if (!s_img) return;
+    muse_nav_tick();
     muse_locate_request();   /* every couple of minutes at most */
     if (!s_direct) place_dot();
 }
 
 void muse_map_close(void)
 {
+    muse_nav_close();
     if (s_img) lv_obj_add_flag(s_img, LV_OBJ_FLAG_HIDDEN);   /* nothing draws the tiles once they're freed */
     if (s_timer) lv_timer_delete(s_timer);
     s_timer = NULL;
