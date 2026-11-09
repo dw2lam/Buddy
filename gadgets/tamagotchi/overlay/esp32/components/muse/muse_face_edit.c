@@ -96,6 +96,17 @@ static const char *l_motion(int i, char *b, size_t n) { (void)b; (void)n; return
 static int n_skin(void) { return 2; }
 static const char *l_skin(int i, char *b, size_t n) { (void)b; (void)n; return buddy_avatar_skin_name(i); }
 
+static int n_clock(void) { return 3; }
+static const char *l_clock(int i, char *b, size_t n)
+{
+    (void)b; (void)n;
+    static const char *const N[] = { "Off", "Time", "Time and date" };
+    return N[i < 0 || i > 2 ? 0 : i];
+}
+
+static int n_onoff(void) { return 2; }
+static const char *l_onoff(int i, char *b, size_t n) { (void)b; (void)n; return i ? "On" : "Off"; }
+
 /* Settings stored as 0 = the theme's, else 1 + the choice: shown and picked
  * as the choice itself, the theme's standing in for 0. */
 static int n_home(void) { return BUI_HOME_COUNT; }
@@ -154,6 +165,9 @@ static const category_t CATS[] = {
     CAT("Motion", n_motion, muse_settings_avatar_motion, muse_settings_set_avatar_motion, l_motion, NULL, FOCUS_AVATAR,
         false, false, false),
     CAT("Skin", n_skin, muse_settings_avatar_skin, muse_settings_set_avatar_skin, l_skin, NULL, FOCUS_AVATAR, false, false,
+        false),
+    CAT("Clock", n_clock, muse_settings_clock, muse_settings_set_clock, l_clock, NULL, FOCUS_STATUS, false, false, false),
+    CAT("Weather", n_onoff, muse_settings_wx_comp, muse_settings_set_wx_comp, l_onoff, NULL, FOCUS_STATUS, false, false,
         false),
     CAT("Home", n_home, g_home, s_home, l_home, NULL, FOCUS_RIM, true, true, false),
     CAT("Glow", n_glow, g_glow, s_glow, l_glow, NULL, FOCUS_RIM, true, false, false),

@@ -162,7 +162,7 @@ static lv_image_dsc_t s_sky_dsc;
 static void art_free(void)
 {
     for (int i = 0; i < ART_COUNT; i++) {
-        if (!s_art[i].buf) continue;
+        if (!s_art[i].buf || !strncmp(s_art[i].name, "i_", 2)) continue;   /* icons stay: the face uses them */
         lv_image_cache_drop(&s_art[i].dsc);
         heap_caps_free(s_art[i].buf);
         s_art[i].buf = NULL;
@@ -687,6 +687,23 @@ static void show(bool force)
         s_shown_fetched = w->fetched_ms;
     }
     heap_caps_free(w);
+}
+
+const lv_image_dsc_t *muse_weather_now(char *temp, size_t n)
+{
+    static buddy_weather_t w;
+    if (!buddy_weather_get(&w)) return NULL;
+    snprintf(temp, n, "%d\xC2\xB0", (int)lroundf(w.temp));
+    buddy_weather_icon_t i = buddy_weather_code_icon(w.code, w.is_day);
+    static const char *const NAMES[] = {
+        [BUDDY_WEATHER_ICON_SUN] = "i_sun",   [BUDDY_WEATHER_ICON_MOON] = "i_moon",
+        [BUDDY_WEATHER_ICON_PARTLY] = NULL,   [BUDDY_WEATHER_ICON_CLOUD] = "i_cloud",
+        [BUDDY_WEATHER_ICON_FOG] = "i_fog",   [BUDDY_WEATHER_ICON_DRIZZLE] = "i_drizzle",
+        [BUDDY_WEATHER_ICON_RAIN] = "i_rain", [BUDDY_WEATHER_ICON_SNOW] = "i_snow",
+        [BUDDY_WEATHER_ICON_STORM] = "i_storm",
+    };
+    const char *name = i == BUDDY_WEATHER_ICON_PARTLY ? (w.is_day ? "i_partly_day" : "i_partly_night") : NAMES[i];
+    return art(name);
 }
 
 void muse_weather_build(lv_obj_t *page)

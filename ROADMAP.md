@@ -45,7 +45,7 @@ Tested by driving the real UI with simulated touch and GPS, on the board:
 4. [done 5c3eefa] Keyboard: full QWERTY for the circle, Done as the editor's pill at the bottom (built; to test)
 5. [done 5c3eefa; to do: free its ~1.7 MB of PSRAM and the internal fragmentation on stop] AirPlay switch in Music, off by default so it costs no RAM or power (built; to test)
 6. [done 9b59184] Weather art redone: pre-rendered soft clouds, sun glow, moon, rain, snow, fog, lightning and colour icons, kept on the SD card; dithered sky
-7. Clock: set from the network (SNTP, zone from the weather's offset); on the face on/off, layouts Clock and Clock + date; a weather complication on/off
+7. [done: clock + date + weather complication on the face, chosen in the editor] Clock: set from the network (SNTP, zone from the weather's offset); on the face on/off, layouts Clock and Clock + date; a weather complication on/off
 8. Always on styles: clock + avatar; weather background (from the Weather app) with the forecast
 9. Boot screen: an Apple-style spinning loader
 10. Charging: the whole display ring fills as it charges, plus a charging animation when plugged in

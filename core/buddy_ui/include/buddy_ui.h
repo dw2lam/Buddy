@@ -81,7 +81,8 @@ uint32_t bui_accent(void);
 
 int bui_family_count(void);
 /* Big light numerals (digits, sign, degree, %, :), for a reading at a glance. */
-const lv_font_t *bui_numerals_font(void);
+const lv_font_t *bui_numerals_font(void);     /* 92 px */
+const lv_font_t *bui_numerals_font_m(void);   /* 56 px: a watch face's time */
 const char *bui_family_name(int i);
 const lv_font_t *bui_font(bui_text_style_t style);
 const lv_font_t *bui_family_font(int family, bui_text_style_t style);
