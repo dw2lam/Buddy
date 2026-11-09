@@ -1,0 +1,584 @@
+/*
+ * Maps: offline tiles from a pack on the card (docs/MAPS.md, made by
+ * scripts/gen_map_pack.py), panned with a finger and flung, in day or night
+ * colours by the sun.
+ *
+ * Every frame is put together from tiles already decoded in PSRAM, so a drag
+ * never waits on the card: a loader task reads and decodes the tiles round
+ * the view, nearest first, and a tile not in yet shows as plain land until it
+ * is. Each tile on screen is an image of its own pointing at its decoded
+ * pixels, and a pan only moves them: LVGL copies each pixel once, straight
+ * from the tile, with nothing put together per frame.
+ *
+ *   /sdcard/Maps/<name>-day.tpk, <name>-night.tpk   (the first pair found)
+ */
+#include "muse_map.h"
+
+#include <dirent.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+#include <time.h>
+
+#include "buddy_gps.h"
+#include "buddy_ui.h"
+#include "buddy_weather.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "muse_clock.h"
+#include "src/misc/cache/instance/lv_image_cache.h"
+
+#define MAP_DIR "/sdcard/Maps"
+#define TILE 256
+#define SLOTS 12          /* decoded tiles kept: 1.5 MB of PSRAM while Maps is open (a view needs up to 9) */
+#define WANT_MAX 24
+#define BLOB_MAX (33 * 1024)
+
+static const char *TAG = "muse_map";
+
+typedef struct {
+    uint8_t z;
+    uint32_t x0, y0;
+    uint16_t w, h;
+    uint32_t first;
+} range_t;
+
+typedef struct {
+    int z;
+    uint32_t x, y;
+    uint32_t used;            /* the frame that last drew it */
+    volatile uint8_t state;   /* 0 empty, 1 loading, 2 ready */
+    volatile bool fresh;      /* loaded since LVGL last saw it: drop its cache entry */
+    uint16_t *px;
+    lv_image_dsc_t dsc;
+} slot_t;
+
+typedef struct {
+    int z;
+    uint32_t x, y;
+} want_t;
+
+static FILE *s_f;
+static range_t *s_ranges;
+static int s_nranges, s_zmin, s_zmax;
+static uint32_t *s_index;
+static slot_t s_slot[SLOTS];
+static want_t s_want[WANT_MAX];
+static int s_nwant;
+static SemaphoreHandle_t s_lock;
+static TaskHandle_t s_loader;
+static volatile bool s_stop, s_dirty;
+static uint32_t s_frame;
+static uint16_t s_land;
+
+static lv_obj_t *s_tile[3][3];   /* the tiles on screen, as images of the slots' pixels */
+static lv_obj_t *s_img, *s_dot, *s_hint, *s_attr;   /* s_img: the layer the tiles sit in, taking the drags */
+static lv_timer_t *s_timer;
+static double s_cx, s_cy;     /* the view's centre, in pixels at zoom s_z */
+static int s_z = 14, s_w, s_h;
+static float s_vx, s_vy;      /* a fling, px a frame */
+static bool s_follow = true, s_night;
+
+static uint16_t rgb565(uint32_t c)
+{
+    return (uint16_t)(((c >> 19) & 31) << 11 | ((c >> 10) & 63) << 5 | ((c >> 3) & 31));
+}
+
+static void geo_to_px(double lat, double lon, int z, double *x, double *y)
+{
+    double n = (double)(TILE << z);
+    *x = (lon + 180.0) / 360.0 * n;
+    double r = lat * M_PI / 180.0;
+    *y = (1.0 - log(tan(r) + 1.0 / cos(r)) / M_PI) / 2.0 * n;
+}
+
+/* ---- the pack ---- */
+
+static bool find(int z, uint32_t x, uint32_t y, uint32_t *off, uint32_t *len)
+{
+    for (int i = 0; i < s_nranges; i++) {
+        const range_t *r = &s_ranges[i];
+        if (r->z == z && x - r->x0 < r->w && y - r->y0 < r->h) {
+            uint32_t e = r->first + (y - r->y0) * r->w + (x - r->x0);
+            *off = s_index[2 * e];
+            *len = s_index[2 * e + 1];
+            return *len != 0;
+        }
+    }
+    return false;
+}
+
+static void pack_close(void)
+{
+    if (s_f) fclose(s_f);
+    s_f = NULL;
+    heap_caps_free(s_ranges);
+    heap_caps_free(s_index);
+    s_ranges = NULL;
+    s_index = NULL;
+    s_nranges = 0;
+}
+
+static uint32_t u32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint16_t u16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+
+static bool pack_open(const char *path)
+{
+    pack_close();
+    s_f = fopen(path, "rb");
+    if (!s_f) return false;
+    uint8_t h[64];
+    if (fread(h, 1, 64, s_f) != 64 || memcmp(h, "BTPK", 4) || u16(h + 8) != TILE) {
+        pack_close();
+        return false;
+    }
+    s_zmin = h[12];
+    s_zmax = h[13];
+    s_nranges = u16(h + 14);
+    uint32_t rt = u32(h + 16), io = u32(h + 20), n = u32(h + 24);
+    s_ranges = heap_caps_malloc(sizeof(range_t) * s_nranges, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_index = heap_caps_malloc((size_t)n * 8, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_ranges || !s_index || fseek(s_f, (long)rt, SEEK_SET)) {
+        pack_close();
+        return false;
+    }
+    for (int i = 0; i < s_nranges; i++) {
+        uint8_t r[20];
+        if (fread(r, 1, 20, s_f) != 20) {
+            pack_close();
+            return false;
+        }
+        s_ranges[i] = (range_t){ .z = r[0], .x0 = u32(r + 4), .y0 = u32(r + 8), .w = u16(r + 12), .h = u16(r + 14),
+                                 .first = u32(r + 16) };
+    }
+    if (fseek(s_f, (long)io, SEEK_SET) || fread(s_index, 8, n, s_f) != n) {
+        pack_close();
+        return false;
+    }
+    ESP_LOGI(TAG, "%s: z%d-%d, %u tiles", path, s_zmin, s_zmax, (unsigned)n);
+    return true;
+}
+
+/* The first <name>-day.tpk on the card, and its night twin if there is one. */
+static bool pick_pack(bool night)
+{
+    DIR *d = opendir(MAP_DIR);
+    if (!d) return false;
+    char day[96] = "", path[128];
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        size_t n = strlen(e->d_name);
+        if (n > 8 && n < 80 && !strcasecmp(e->d_name + n - 8, "-day.tpk")) {
+            snprintf(day, sizeof(day), "%.*s", (int)(n - 8), e->d_name);
+            break;
+        }
+    }
+    closedir(d);
+    if (!day[0]) return false;
+    if (night) {
+        snprintf(path, sizeof(path), MAP_DIR "/%s-night.tpk", day);
+        if (pack_open(path)) return true;
+    }
+    snprintf(path, sizeof(path), MAP_DIR "/%s-day.tpk", day);
+    return pack_open(path);
+}
+
+/* ---- decoding ---- */
+
+/* A blob into 256x256 RGB565, or the `half` quadrant of it scaled 2x (a
+ * missing tile shown from its parent): half = -1 for the whole tile, else
+ * qx | qy << 1. */
+static bool decode(const uint8_t *b, size_t len, uint16_t *dst, int half)
+{
+    if (len < 2) return false;
+    int codec = b[0], n = b[1];
+    if (n < 1 || n > 16 || len < 2 + 2u * n) return false;
+    uint16_t pal[16];
+    for (int i = 0; i < n; i++) pal[i] = u16(b + 2 + 2 * i);
+    for (int i = n; i < 16; i++) pal[i] = pal[0];
+    const uint8_t *p = b + 2 + 2 * n, *end = b + len;
+    static uint16_t *full;   /* the parent, for a quadrant */
+    uint16_t *out = dst;
+    if (half >= 0) {
+        if (!full) full = heap_caps_malloc(TILE * TILE * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!full) return false;
+        out = full;
+    }
+    if (codec == 2) {
+        for (int i = 0; i < TILE * TILE; i++) out[i] = pal[0];
+    } else if (codec == 0) {
+        if ((size_t)(end - p) < TILE * TILE / 2) return false;
+        for (int i = 0; i < TILE * TILE / 2; i++) {
+            out[2 * i] = pal[p[i] >> 4];
+            out[2 * i + 1] = pal[p[i] & 15];
+        }
+    } else if (codec == 1) {
+        uint16_t *o = out, *oend = out + TILE * TILE;
+        while (p < end && o < oend) {
+            uint8_t v = *p++;
+            int run = (v >> 4) + 1;
+            if (run == 16) {
+                if (p >= end) break;
+                run = 16 + *p++;
+            }
+            uint16_t c = pal[v & 15];
+            if (run > oend - o) run = oend - o;
+            while (run--) *o++ = c;
+        }
+        while (o < oend) *o++ = pal[0];
+    } else {
+        return false;
+    }
+    if (half >= 0) {
+        int qx = (half & 1) * TILE / 2, qy = (half >> 1) * TILE / 2;
+        for (int y = 0; y < TILE; y++) {
+            const uint16_t *src = full + (qy + y / 2) * TILE + qx;
+            uint16_t *row = dst + y * TILE;
+            for (int x = 0; x < TILE; x++) row[x] = src[x / 2];
+        }
+    }
+    return true;
+}
+
+static bool load(int z, uint32_t x, uint32_t y, uint16_t *dst, uint8_t *blob)
+{
+    uint32_t off, len;
+    int half = -1;
+    if (!find(z, x, y, &off, &len)) {
+        if (z <= s_zmin || !find(z - 1, x / 2, y / 2, &off, &len)) return false;
+        half = (int)((x & 1) | (y & 1) << 1);   /* z16 outside a city core: its z15 parent */
+    }
+    if (len > BLOB_MAX || fseek(s_f, (long)off, SEEK_SET) || fread(blob, 1, len, s_f) != len) return false;
+    return decode(blob, len, dst, half);
+}
+
+/* ---- the loader: what the view wants, nearest first ---- */
+
+static slot_t *lookup(int z, uint32_t x, uint32_t y)
+{
+    for (int i = 0; i < SLOTS; i++) {
+        slot_t *s = &s_slot[i];
+        if (s->state && s->z == z && s->x == x && s->y == y) return s;
+    }
+    return NULL;
+}
+
+static void loader_task(void *arg)
+{
+    (void)arg;
+    uint8_t *blob = heap_caps_malloc(BLOB_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    ESP_LOGI(TAG, "loader up%s", blob ? "" : ": no memory");
+    while (!s_stop && blob) {
+        want_t w = { -1, 0, 0 };
+        slot_t *slot = NULL;
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        for (int i = 0; i < s_nwant && !slot; i++) {
+            if (lookup(s_want[i].z, s_want[i].x, s_want[i].y)) continue;
+            /* The least recently drawn slot not drawn this frame. */
+            for (int k = 0; k < SLOTS; k++) {
+                slot_t *c = &s_slot[k];
+                if (c->state == 1 || (c->state == 2 && c->used + 1 >= s_frame)) continue;
+                if (!slot || !c->state || (slot->state && c->used < slot->used)) slot = c;
+            }
+            if (slot) {
+                w = s_want[i];
+                slot->z = w.z;
+                slot->x = w.x;
+                slot->y = w.y;
+                slot->used = s_frame;
+                slot->state = 1;
+            }
+        }
+        xSemaphoreGive(s_lock);
+        if (!slot) {
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
+            continue;
+        }
+        bool ok = load(w.z, w.x, w.y, slot->px, blob);
+        ESP_LOGD(TAG, "tile %d/%u/%u %s", w.z, (unsigned)w.x, (unsigned)w.y, ok ? "in" : "none");
+        if (!ok) {
+            for (int i = 0; i < TILE * TILE; i++) slot->px[i] = s_land;   /* nothing there: land, not asked for again */
+        }
+        slot->fresh = true;
+        slot->state = 2;
+        s_dirty = true;
+    }
+    heap_caps_free(blob);
+    s_loader = NULL;
+    vTaskDeleteWithCaps(NULL);
+}
+
+/* ---- the view ---- */
+
+static void compose(void)
+{
+    s_frame++;
+    static bool said;
+    if (!said) {
+        said = true;
+        ESP_LOGI(TAG, "view z%d at %.0f,%.0f (tile %d,%d)", s_z, s_cx, s_cy, (int)s_cx >> 8, (int)s_cy >> 8);
+    }
+    int left = (int)floor(s_cx) - s_w / 2, top = (int)floor(s_cy) - s_h / 2;
+    int tx0 = left >> 8, ty0 = top >> 8, tx1 = (left + s_w - 1) >> 8, ty1 = (top + s_h - 1) >> 8;
+    slot_t *tiles[3][3] = { { 0 } };
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_nwant = 0;
+    int budget = SLOTS;   /* the ring gets what the view leaves, so they don't evict each other in turn */
+    for (int ty = ty0; ty <= ty1 && ty - ty0 < 3; ty++) {
+        for (int tx = tx0; tx <= tx1 && tx - tx0 < 3; tx++) {
+            slot_t *s = lookup(s_z, (uint32_t)tx, (uint32_t)ty);
+            budget--;
+            if (s && s->state == 2) {
+                s->used = s_frame;
+                tiles[ty - ty0][tx - tx0] = s;
+            } else if (!s && s_nwant < WANT_MAX) {
+                s_want[s_nwant++] = (want_t){ s_z, (uint32_t)tx, (uint32_t)ty };
+            }
+        }
+    }
+    /* Then the ring round it, the way it's moving first. */
+    int dx = s_vx > 0.5f ? 1 : s_vx < -0.5f ? -1 : 0, dy = s_vy > 0.5f ? 1 : s_vy < -0.5f ? -1 : 0;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int ty = ty0 - 1; ty <= ty1 + 1; ty++) {
+            for (int tx = tx0 - 1; tx <= tx1 + 1; tx++) {
+                bool inner = ty >= ty0 && ty <= ty1 && tx >= tx0 && tx <= tx1;
+                if (inner || tx < 0 || ty < 0) continue;
+                bool ahead = (dx && (tx - tx0) * dx > 0) || (dy && (ty - ty0) * dy > 0);
+                if ((pass == 0) != ahead || s_nwant >= WANT_MAX || budget <= 0) continue;
+                budget--;
+                slot_t *s = lookup(s_z, (uint32_t)tx, (uint32_t)ty);
+                if (s) s->used = s_frame;   /* kept while it's in the ring */
+                else s_want[s_nwant++] = (want_t){ s_z, (uint32_t)tx, (uint32_t)ty };
+            }
+        }
+    }
+    xSemaphoreGive(s_lock);
+    if (s_nwant && s_loader) xTaskNotifyGive(s_loader);
+
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) {
+            lv_obj_t *img = s_tile[i][j];
+            slot_t *t = tiles[i][j];
+            if (!t || ty0 + i > ty1 || tx0 + j > tx1) {
+                lv_obj_add_flag(img, LV_OBJ_FLAG_HIDDEN);   /* the page's land colour shows */
+                continue;
+            }
+            if (t->fresh) {
+                t->fresh = false;
+                lv_image_cache_drop(&t->dsc);
+                if (lv_image_get_src(img) == &t->dsc) lv_image_set_src(img, NULL);
+            }
+            if (lv_image_get_src(img) != &t->dsc) lv_image_set_src(img, &t->dsc);
+            lv_obj_set_pos(img, (tx0 + j) * TILE - left, (ty0 + i) * TILE - top);
+            lv_obj_remove_flag(img, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+static void place_dot(void)
+{
+    buddy_gps_status_t g;
+    buddy_gps_status(&g);
+    if (!g.fix.valid || g.fix_age_ms > 5000) {
+        lv_obj_add_flag(s_dot, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    double x, y;
+    geo_to_px(g.fix.lat, g.fix.lon, s_z, &x, &y);
+    if (s_follow && (fabs(x - s_cx) > 2 || fabs(y - s_cy) > 2)) {
+        s_cx = x;
+        s_cy = y;
+        s_dirty = true;
+    }
+    lv_obj_remove_flag(s_dot, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_align(s_dot, LV_ALIGN_CENTER, (int)(x - s_cx), (int)(y - s_cy));
+}
+
+static void on_timer(lv_timer_t *t)
+{
+    (void)t;
+    if (fabsf(s_vx) > 0.4f || fabsf(s_vy) > 0.4f) {
+        s_cx -= s_vx;
+        s_cy -= s_vy;
+        s_vx *= 0.9f;
+        s_vy *= 0.9f;
+        s_dirty = true;
+    } else {
+        s_vx = s_vy = 0;
+    }
+    if (s_dirty) {
+        s_dirty = false;
+        compose();
+        place_dot();
+    }
+}
+
+static void on_drag(lv_event_t *e)
+{
+    lv_event_code_t c = lv_event_get_code(e);
+    lv_point_t v;
+    lv_indev_get_vect(lv_indev_active(), &v);
+    if (c == LV_EVENT_PRESSED) {
+        s_vx = s_vy = 0;
+    } else if (c == LV_EVENT_PRESSING) {
+        if (v.x || v.y) {
+            s_cx -= v.x;
+            s_cy -= v.y;
+            s_vx = s_vx * 0.5f + v.x * 0.5f;   /* smoothed, for the fling */
+            s_vy = s_vy * 0.5f + v.y * 0.5f;
+            s_follow = false;
+            s_dirty = true;
+        }
+    }
+}
+
+static void zoom(int dz)
+{
+    int z = s_z + dz;
+    if (z < s_zmin || z > LV_MIN(s_zmax + 1, 17)) return;
+    double f = dz > 0 ? 2.0 : 0.5;
+    s_cx *= f;
+    s_cy *= f;
+    s_z = z;
+    s_vx = s_vy = 0;
+    s_dirty = true;
+}
+
+static void on_zoom(lv_event_t *e) { zoom((int)(intptr_t)lv_event_get_user_data(e)); }
+
+/* Night between sunset and sunrise, from the weather's times (else 7 PM to 7 AM). */
+static bool is_night(void)
+{
+    struct tm tm;
+    if (!muse_clock_now(&tm)) return false;
+    int m = tm.tm_hour * 60 + tm.tm_min, rise = 7 * 60, set = 19 * 60;
+    static buddy_weather_t w;
+    if (buddy_weather_get(&w) && w.sunrise_min >= 0 && w.sunset_min >= 0) {
+        rise = w.sunrise_min;
+        set = w.sunset_min;
+    }
+    return m < rise || m >= set;
+}
+
+void muse_map_build(lv_obj_t *page)
+{
+    const bui_theme_t *t = bui_theme();
+    s_w = lv_obj_get_width(lv_screen_active());
+    s_h = lv_obj_get_height(lv_screen_active());
+    s_night = is_night();
+    s_land = rgb565(s_night ? 0x1c2028 : 0xf2efe9);
+    bool ok = pick_pack(s_night);
+    for (int i = 0; ok && i < SLOTS; i++) {
+        slot_t *sl = &s_slot[i];
+        if (!sl->px) sl->px = heap_caps_malloc(TILE * TILE * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        sl->state = 0;
+        sl->fresh = false;
+        sl->dsc = (lv_image_dsc_t){
+            .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = TILE, .h = TILE, .stride = TILE * 2 },
+            .data_size = TILE * TILE * 2,
+            .data = (const uint8_t *)sl->px,
+        };
+        ok = sl->px != NULL;
+    }
+    if (!s_lock) s_lock = xSemaphoreCreateMutex();
+    lv_obj_set_style_bg_color(page, lv_color_hex(s_night ? 0x1c2028 : 0xf2efe9), 0);
+    lv_obj_set_style_bg_opa(page, LV_OPA_COVER, 0);
+    if (!ok) {
+        s_hint = bui_text(page, BUI_SUBHEADLINE, t->secondary_label, "No maps on the card");
+        lv_obj_center(s_hint);
+        return;
+    }
+    lv_obj_add_flag(lv_obj_get_child(page, 0), LV_OBJ_FLAG_HIDDEN);   /* the map says it all */
+    /* A screen-sized layer that takes the drags, holding the tile images. */
+    s_img = lv_obj_create(page);
+    lv_obj_remove_style_all(s_img);
+    lv_obj_set_size(s_img, s_w, s_h);
+    lv_obj_add_flag(s_img, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_remove_flag(s_img, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE | LV_OBJ_FLAG_SCROLL_CHAIN);
+    lv_obj_add_event_cb(s_img, on_drag, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_img, on_drag, LV_EVENT_PRESSING, NULL);
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) {
+            lv_obj_t *im = s_tile[i][j] = lv_image_create(s_img);
+            lv_obj_remove_flag(im, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_add_flag(im, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    lv_obj_move_background(s_img);
+
+    s_dot = lv_obj_create(page);
+    lv_obj_remove_style_all(s_dot);
+    lv_obj_set_size(s_dot, 22, 22);
+    lv_obj_set_style_radius(s_dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(s_dot, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(s_dot, lv_color_hex(0x0a84ff), 0);
+    lv_obj_set_style_border_width(s_dot, 4, 0);
+    lv_obj_set_style_border_color(s_dot, lv_color_white(), 0);
+    lv_obj_add_flag(s_dot, LV_OBJ_FLAG_HIDDEN);
+
+    uint32_t btn_bg = s_night ? 0x2c2c2e : 0xffffff, btn_fg = s_night ? 0xffffff : 0x1c1c1e;
+    lv_obj_align(bui_round_button(page, LV_SYMBOL_PLUS, 54, btn_bg, btn_fg, on_zoom, (void *)1), LV_ALIGN_CENTER, 178, -34);
+    lv_obj_align(bui_round_button(page, LV_SYMBOL_MINUS, 54, btn_bg, btn_fg, on_zoom, (void *)-1), LV_ALIGN_CENTER, 178, 34);
+    s_attr = bui_text(page, BUI_CAPTION, s_night ? 0x8e8e93 : 0x6c6c70, "\xC2\xA9 OpenStreetMap");
+    lv_obj_align(s_attr, LV_ALIGN_BOTTOM_MID, 0, -14);
+
+    /* Where to start: here by GPS, else the weather's place, else the pack's middle. */
+    s_z = LV_CLAMP(s_zmin, 15, s_zmax);
+    buddy_gps_status_t g;
+    buddy_gps_status(&g);
+    static buddy_weather_t w;
+    if (g.fix.valid) {
+        geo_to_px(g.fix.lat, g.fix.lon, s_z, &s_cx, &s_cy);
+    } else if (buddy_weather_get(&w) && (w.lat || w.lon)) {
+        geo_to_px(w.lat, w.lon, s_z, &s_cx, &s_cy);
+    } else {
+        const range_t *r = &s_ranges[s_nranges - 1];
+        s_z = r->z;
+        s_cx = (r->x0 + r->w / 2.0) * TILE;
+        s_cy = (r->y0 + r->h / 2.0) * TILE;
+    }
+    uint32_t off, len;
+    if (!find(s_z, (uint32_t)s_cx / TILE, (uint32_t)s_cy / TILE, &off, &len)) {
+        /* Not on this pack's map: its middle, at its closest zoom. */
+        const range_t *r = &s_ranges[s_nranges - 1];
+        s_z = r->z;
+        s_cx = (r->x0 + r->w / 2.0) * TILE;
+        s_cy = (r->y0 + r->h / 2.0) * TILE;
+    }
+    s_follow = g.fix.valid;
+    s_vx = s_vy = 0;
+    s_stop = false;
+    if (!s_loader) {
+        xTaskCreatePinnedToCoreWithCaps(loader_task, "map_load", 6144, NULL, 3, &s_loader, tskNO_AFFINITY,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    s_dirty = true;
+    s_timer = lv_timer_create(on_timer, 16, NULL);
+}
+
+void muse_map_tick(void)
+{
+    if (s_img) place_dot();
+}
+
+void muse_map_close(void)
+{
+    if (s_img) lv_obj_add_flag(s_img, LV_OBJ_FLAG_HIDDEN);   /* nothing draws the tiles once they're freed */
+    if (s_timer) lv_timer_delete(s_timer);
+    s_timer = NULL;
+    s_img = s_dot = s_hint = s_attr = NULL;
+    s_stop = true;
+    if (s_loader) xTaskNotifyGive(s_loader);
+    for (int i = 0; i < 200 && s_loader; i++) vTaskDelay(pdMS_TO_TICKS(10));   /* it's mid-tile at most */
+    for (int i = 0; i < SLOTS; i++) {
+        if (s_slot[i].px) lv_image_cache_drop(&s_slot[i].dsc);
+        heap_caps_free(s_slot[i].px);
+        s_slot[i] = (slot_t){ 0 };
+    }
+    pack_close();
+    memset(s_tile, 0, sizeof(s_tile));
+}
