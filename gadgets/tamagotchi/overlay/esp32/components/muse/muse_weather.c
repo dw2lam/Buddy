@@ -20,6 +20,7 @@
 #include "buddy_ui.h"
 #include "buddy_weather.h"
 #include "esp_heap_caps.h"
+#include "src/misc/cache/instance/lv_image_cache.h"
 #include "esp_random.h"
 #include "muse_ui.h"
 #include "muse_wifi.h"
@@ -100,6 +101,79 @@ static void sky_colors(const scene_t *s, uint32_t *top, uint32_t *bottom)
     *bottom = c[1];
 }
 
+/* ---- the artwork: soft sprites on the card (scripts/gen_weather_art.py) ---- */
+
+#define ART_DIR "/sdcard/buddy/weather/"
+
+typedef struct {
+    const char *name;
+    lv_image_dsc_t dsc;
+    uint8_t *buf;
+} art_t;
+
+static art_t s_art[] = {
+    { .name = "cloud0" }, { .name = "cloud1" }, { .name = "cloud2" }, { .name = "cloud3" }, { .name = "sun" }, { .name = "moon" }, { .name = "star" }, { .name = "flake" },
+    { .name = "drop" }, { .name = "fog" }, { .name = "bolt" },
+    { .name = "i_sun" }, { .name = "i_moon" }, { .name = "i_partly_day" }, { .name = "i_partly_night" }, { .name = "i_cloud" }, { .name = "i_fog" },
+    { .name = "i_drizzle" }, { .name = "i_rain" }, { .name = "i_snow" }, { .name = "i_storm" },
+};
+#define ART_COUNT (int)(sizeof(s_art) / sizeof(s_art[0]))
+
+/* A file is "BIMG", width, height (u16), colour format, 3 spare, then the
+ * RGB565 plane and the alpha plane: LVGL's RGB565A8 as it is. */
+static const lv_image_dsc_t *art(const char *name)
+{
+    for (int i = 0; i < ART_COUNT; i++) {
+        art_t *a = &s_art[i];
+        if (strcmp(a->name, name)) continue;
+        if (a->buf) return &a->dsc;
+        char path[64];
+        snprintf(path, sizeof(path), ART_DIR "%s.bimg", name);
+        FILE *f = fopen(path, "rb");
+        if (!f) return NULL;
+        uint8_t h[12];
+        if (fread(h, 1, 12, f) != 12 || memcmp(h, "BIMG", 4) || h[8] != LV_COLOR_FORMAT_RGB565A8) {
+            fclose(f);
+            return NULL;
+        }
+        uint32_t w = h[4] | h[5] << 8, ht = h[6] | h[7] << 8, size = w * ht * 3;
+        a->buf = heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
+        if (!a->buf || fread(a->buf, 1, size, f) != size) {
+            heap_caps_free(a->buf);
+            a->buf = NULL;
+            fclose(f);
+            return NULL;
+        }
+        fclose(f);
+        a->dsc = (lv_image_dsc_t){
+            .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565A8, .w = w, .h = ht, .stride = w * 2 },
+            .data_size = size,
+            .data = a->buf,
+        };
+        return &a->dsc;
+    }
+    return NULL;
+}
+
+static uint16_t *s_sky_px;
+static lv_image_dsc_t s_sky_dsc;
+
+/* Once the page (and every image showing these) is gone. */
+static void art_free(void)
+{
+    for (int i = 0; i < ART_COUNT; i++) {
+        if (!s_art[i].buf) continue;
+        lv_image_cache_drop(&s_art[i].dsc);
+        heap_caps_free(s_art[i].buf);
+        s_art[i].buf = NULL;
+    }
+    if (s_sky_px) {
+        lv_image_cache_drop(&s_sky_dsc);
+        heap_caps_free(s_sky_px);
+        s_sky_px = NULL;
+    }
+}
+
 static lv_obj_t *blob(lv_obj_t *parent, int w, int h, uint32_t color, lv_opa_t opa)
 {
     lv_obj_t *o = lv_obj_create(parent);
@@ -114,7 +188,24 @@ static lv_obj_t *blob(lv_obj_t *parent, int w, int h, uint32_t color, lv_opa_t o
 
 static int rnd(int lo, int hi) { return lo + (int)(esp_random() % (uint32_t)(hi - lo + 1)); }
 
-/* A loop: the value runs 0..span forever; each object adds its own phase,
+static lv_obj_t *sprite(lv_obj_t *parent, const char *name)
+{
+    const lv_image_dsc_t *d = art(name);
+    if (!d) return NULL;
+    lv_obj_t *o = lv_image_create(parent);
+    lv_image_set_src(o, d);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    return o;
+}
+
+static void tint(lv_obj_t *o, uint32_t color, lv_opa_t opa)
+{
+    if (!o) return;
+    lv_obj_set_style_image_recolor(o, lv_color_hex(color), 0);
+    lv_obj_set_style_image_recolor_opa(o, opa, 0);
+}
+
+/* A loop: the value runs 0..span forever; each sprite adds its own phase,
  * kept in its user data, so a crowd of them is spread out from the start. */
 static void loop_x(void *obj, int32_t v)
 {
@@ -127,20 +218,17 @@ static void loop_fall(void *obj, int32_t v)
 {
     int32_t span = (int32_t)(intptr_t)lv_obj_get_user_data(obj) >> 16;
     int32_t phase = (int32_t)(intptr_t)lv_obj_get_user_data(obj) & 0xffff;
-    int32_t y = (v + phase) % span - 40;
-    lv_obj_set_style_translate_y(obj, y, 0);
+    lv_obj_set_style_translate_y(obj, (v + phase) % span - 60, 0);
 }
 
 static void loop_rain(void *obj, int32_t v)
 {
     loop_fall(obj, v);
-    /* Slanting a little with the wind. */
-    lv_obj_set_style_translate_x(obj, lv_obj_get_style_translate_y(obj, 0) / 8, 0);
+    lv_obj_set_style_translate_x(obj, lv_obj_get_style_translate_y(obj, 0) / 7, 0);   /* slanting in the wind */
 }
 
 static void set_opa(void *obj, int32_t v) { lv_obj_set_style_opa(obj, (lv_opa_t)v, 0); }
 static void set_tx(void *obj, int32_t v) { lv_obj_set_style_translate_x(obj, v, 0); }
-static void set_shadow(void *obj, int32_t v) { lv_obj_set_style_shadow_spread(obj, v, 0); }
 
 static void run(lv_obj_t *o, lv_anim_exec_xcb_t cb, int32_t from, int32_t to, uint32_t ms, bool reverse,
                 lv_anim_path_cb_t path)
@@ -163,87 +251,99 @@ static void looping(lv_obj_t *o, lv_anim_exec_xcb_t cb, int span, uint32_t ms)
     run(o, cb, 0, span, ms, false, NULL);
 }
 
-/* A cloud: three puffs on a soft base, drifting across. */
-static void cloud(lv_obj_t *sky, int y, int w, uint32_t color, lv_opa_t opa, uint32_t ms)
+/* The sky itself: a vertical gradient, dithered so it doesn't band in 16-bit
+ * colour, with a soft brightening where the sun or moon is. */
+
+static void paint_sky(lv_obj_t *img, uint32_t top, uint32_t bottom, int glow_x, int glow_y, uint32_t glow, int glow_r)
 {
-    lv_obj_t *c = lv_obj_create(sky);
-    lv_obj_remove_style_all(c);
-    lv_obj_remove_flag(c, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    int h = w * 6 / 10;
-    lv_obj_set_size(c, w, h);
-    lv_obj_set_pos(c, 0, y);
-    lv_obj_set_style_opa(c, opa, 0);
-    lv_obj_t *b = blob(c, w, h * 45 / 100, color, LV_OPA_COVER);
-    lv_obj_align(b, LV_ALIGN_BOTTOM_MID, 0, 0);
-    blob(c, w * 42 / 100, w * 42 / 100, color, LV_OPA_COVER);
-    lv_obj_align(lv_obj_get_child(c, 1), LV_ALIGN_BOTTOM_LEFT, w / 10, -h / 6);
-    blob(c, w * 55 / 100, w * 55 / 100, color, LV_OPA_COVER);
-    lv_obj_align(lv_obj_get_child(c, 2), LV_ALIGN_BOTTOM_RIGHT, -w / 8, -h / 7);
-    looping(c, loop_x, 466 + w, ms);
+    const int N = 466;
+    if (!s_sky_px) s_sky_px = heap_caps_malloc(N * N * 2, MALLOC_CAP_SPIRAM);
+    if (!s_sky_px) return;
+    static const int8_t BAYER[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
+    float tr = (top >> 16 & 255), tg = (top >> 8 & 255), tb = (top & 255);
+    float br = (bottom >> 16 & 255), bg = (bottom >> 8 & 255), bb = (bottom & 255);
+    float gr = (glow >> 16 & 255), gg = (glow >> 8 & 255), gb = (glow & 255);
+    for (int y = 0; y < N; y++) {
+        float t = (float)y / (N - 1);
+        float r0 = tr + (br - tr) * t, g0 = tg + (bg - tg) * t, b0 = tb + (bb - tb) * t;
+        for (int x = 0; x < N; x++) {
+            float r = r0, g = g0, b = b0;
+            if (glow_r > 0) {
+                float dx = (float)(x - glow_x), dy = (float)(y - glow_y);
+                float k = (dx * dx + dy * dy) / (float)(glow_r * glow_r);
+                if (k < 1) {
+                    k = (1 - k) * (1 - k) * 0.5f;
+                    r += (gr - r) * k;
+                    g += (gg - g) * k;
+                    b += (gb - b) * k;
+                }
+            }
+            float d = (BAYER[y & 3][x & 3] + 0.5f) / 16.0f;
+            int R = (int)(r / 255.0f * 31 + d), G = (int)(g / 255.0f * 63 + d), B = (int)(b / 255.0f * 31 + d);
+            s_sky_px[y * N + x] = (uint16_t)((LV_MIN(R, 31) << 11) | (LV_MIN(G, 63) << 5) | LV_MIN(B, 31));
+        }
+    }
+    s_sky_dsc = (lv_image_dsc_t){
+        .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = N, .h = N, .stride = N * 2 },
+        .data_size = N * N * 2,
+        .data = (const uint8_t *)s_sky_px,
+    };
+    lv_image_set_src(img, &s_sky_dsc);
+    lv_image_cache_drop(&s_sky_dsc);
 }
 
-static void sun(lv_obj_t *sky, bool dusk)
+static void clouds(lv_obj_t *sky, int n, int y0, int y1, uint32_t color, lv_opa_t tint_opa, lv_opa_t opa, int slow)
 {
-    lv_obj_t *s = blob(sky, 92, 92, dusk ? 0xffc46b : 0xfff3c4, LV_OPA_COVER);
-    lv_obj_set_pos(s, 300, 70);
-    lv_obj_set_style_shadow_color(s, lv_color_hex(dusk ? 0xff9a3c : 0xffd23f), 0);
-    lv_obj_set_style_shadow_width(s, 90, 0);
-    lv_obj_set_style_shadow_opa(s, LV_OPA_70, 0);
-    run(s, set_shadow, 4, 20, 2600, true, lv_anim_path_ease_in_out);   /* it breathes */
-}
-
-static void moon(lv_obj_t *sky, uint32_t sky_top)
-{
-    lv_obj_t *m = blob(sky, 70, 70, 0xf2f0e6, LV_OPA_COVER);
-    lv_obj_set_pos(m, 310, 84);
-    lv_obj_set_style_shadow_color(m, lv_color_hex(0xcfd8ff), 0);
-    lv_obj_set_style_shadow_width(m, 50, 0);
-    lv_obj_set_style_shadow_opa(m, LV_OPA_40, 0);
-    lv_obj_t *bite = blob(sky, 62, 62, sky_top, LV_OPA_COVER);   /* a crescent */
-    lv_obj_set_pos(bite, 328, 72);
+    for (int i = 0; i < n; i++) {
+        char name[8];
+        snprintf(name, sizeof(name), "cloud%d", rnd(0, 3));
+        lv_obj_t *c = sprite(sky, name);
+        if (!c) return;
+        lv_obj_set_pos(c, 0, y0 + (y1 - y0) * i / LV_MAX(n - 1, 1) + rnd(-12, 12));
+        lv_obj_set_style_opa(c, opa, 0);
+        tint(c, color, tint_opa);
+        /* Nearer ones (lower) drift faster: a little parallax. */
+        looping(c, loop_x, 466 + lv_obj_get_width(c) + 40, (uint32_t)(slow * 1000 + rnd(0, 20000)));
+    }
 }
 
 static void stars(lv_obj_t *sky, int n)
 {
     for (int i = 0; i < n; i++) {
-        int d = rnd(2, 4);
-        lv_obj_t *st = blob(sky, d, d, 0xffffff, LV_OPA_COVER);
-        lv_obj_set_pos(st, rnd(40, 426), rnd(30, 260));
-        run(st, set_opa, rnd(40, 110), 255, (uint32_t)rnd(1200, 3200), true, lv_anim_path_ease_in_out);
+        lv_obj_t *st = sprite(sky, "star");
+        if (!st) return;
+        lv_obj_set_pos(st, rnd(40, 420), rnd(30, 250));
+        run(st, set_opa, rnd(40, 120), 255, (uint32_t)rnd(1400, 3600), true, lv_anim_path_ease_in_out);
     }
 }
 
 static void rain(lv_obj_t *sky, int n, bool heavy)
 {
     for (int i = 0; i < n; i++) {
-        lv_obj_t *d = lv_obj_create(sky);
-        lv_obj_remove_style_all(d);
-        lv_obj_remove_flag(d, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_size(d, 2, heavy ? rnd(16, 26) : rnd(10, 18));
-        lv_obj_set_style_radius(d, 1, 0);
-        lv_obj_set_style_bg_color(d, lv_color_hex(0xbfd6ff), 0);
-        lv_obj_set_style_bg_opa(d, (lv_opa_t)rnd(90, 170), 0);
-        lv_obj_set_pos(d, rnd(-40, 450), 0);
-        looping(d, loop_rain, 520, (uint32_t)(heavy ? rnd(420, 560) : rnd(600, 800)));
+        lv_obj_t *d = sprite(sky, "drop");
+        if (!d) return;
+        lv_obj_set_pos(d, rnd(-60, 450), 0);
+        lv_obj_set_style_opa(d, (lv_opa_t)rnd(120, 255), 0);
+        looping(d, loop_rain, 600, (uint32_t)(heavy ? rnd(380, 520) : rnd(560, 780)));
     }
 }
 
 static void snow(lv_obj_t *sky, int n)
 {
     for (int i = 0; i < n; i++) {
-        int sz = rnd(3, 7);
-        lv_obj_t *f = blob(sky, sz, sz, 0xffffff, (lv_opa_t)rnd(150, 240));
-        lv_obj_set_pos(f, rnd(10, 456), 0);
-        looping(f, loop_fall, 520, (uint32_t)rnd(5000, 9000));
-        /* Sway, on its own clock. */
+        lv_obj_t *f = sprite(sky, "flake");
+        if (!f) return;
+        lv_obj_set_pos(f, rnd(10, 450), 0);
+        lv_obj_set_style_opa(f, (lv_opa_t)rnd(140, 255), 0);
+        looping(f, loop_fall, 600, (uint32_t)rnd(5500, 9500));
+        int sway = rnd(6, 16);
         lv_anim_t a;
         lv_anim_init(&a);
         lv_anim_set_var(&a, f);
         lv_anim_set_exec_cb(&a, set_tx);
-        int sway = rnd(6, 16);
         lv_anim_set_values(&a, -sway, sway);
-        lv_anim_set_duration(&a, (uint32_t)rnd(1400, 2400));
-        lv_anim_set_reverse_duration(&a, (uint32_t)rnd(1400, 2400));
+        lv_anim_set_duration(&a, (uint32_t)rnd(1500, 2600));
+        lv_anim_set_reverse_duration(&a, (uint32_t)rnd(1500, 2600));
         lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
         lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
         lv_anim_start(&a);
@@ -253,26 +353,37 @@ static void snow(lv_obj_t *sky, int n)
 static void fog(lv_obj_t *sky, bool day)
 {
     for (int i = 0; i < 4; i++) {
-        lv_obj_t *band = blob(sky, rnd(380, 520), rnd(34, 56), day ? 0xe8ecef : 0x8a9096, (lv_opa_t)rnd(40, 80));
-        lv_obj_set_pos(band, 0, 90 + i * 80 + rnd(-10, 10));
-        looping(band, loop_x, 466 + 520, (uint32_t)rnd(30000, 50000));
+        lv_obj_t *band = sprite(sky, "fog");
+        if (!band) return;
+        lv_obj_set_pos(band, 0, 70 + i * 85 + rnd(-10, 10));
+        lv_obj_set_style_opa(band, (lv_opa_t)rnd(150, 230), 0);
+        if (!day) tint(band, 0x8a9096, LV_OPA_60);
+        looping(band, loop_x, 466 + 560, (uint32_t)rnd(35000, 60000));
     }
 }
 
-/* Lightning: now and then, a double flash. */
-static lv_obj_t *s_flash;
+/* Lightning: now and then the sky flashes twice, a bolt in the first. */
+static lv_obj_t *s_flash, *s_bolt;
 static void flash_exec(void *obj, int32_t v)
 {
-    /* v runs 0..1000 over the cycle; two quick flashes near its start. */
-    int o = v < 40 ? 150 : v < 70 ? 0 : v < 100 ? 110 : 0;
-    lv_obj_set_style_bg_opa(obj, (lv_opa_t)o, 0);
+    (void)obj;
+    int o = v < 40 ? 140 : v < 70 ? 0 : v < 100 ? 100 : 0;
+    lv_obj_set_style_bg_opa(s_flash, (lv_opa_t)o, 0);
+    if (s_bolt) {
+        if (v == 0) lv_obj_set_x(s_bolt, rnd(60, 300));
+        lv_obj_set_style_opa(s_bolt, v < 60 ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    }
 }
 
 static void lightning(lv_obj_t *sky)
 {
-    s_flash = blob(sky, 466, 466, 0xe8eeff, LV_OPA_TRANSP);
-    lv_obj_set_style_radius(s_flash, 0, 0);
-    lv_obj_set_pos(s_flash, 0, 0);
+    s_bolt = sprite(sky, "bolt");
+    if (s_bolt) lv_obj_set_pos(s_bolt, 180, 40);
+    s_flash = lv_obj_create(sky);
+    lv_obj_remove_style_all(s_flash);
+    lv_obj_remove_flag(s_flash, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(s_flash, 466, 466);
+    lv_obj_set_style_bg_color(s_flash, lv_color_hex(0xe8eeff), 0);
     lv_anim_t a;
     lv_anim_init(&a);
     lv_anim_set_var(&a, s_flash);
@@ -280,62 +391,61 @@ static void lightning(lv_obj_t *sky)
     lv_anim_set_values(&a, 0, 1000);
     lv_anim_set_duration(&a, 7000);
     lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
-    lv_anim_set_repeat_delay(&a, (uint32_t)rnd(1000, 5000));
+    lv_anim_set_repeat_delay(&a, (uint32_t)rnd(1500, 5000));
     lv_anim_start(&a);
 }
 
 static void build_sky(lv_obj_t *sky, const scene_t *s)
 {
     lv_obj_clean(sky);
+    s_flash = s_bolt = NULL;
     uint32_t top, bottom;
     sky_colors(s, &top, &bottom);
-    lv_obj_set_style_bg_color(sky, lv_color_hex(top), 0);
-    lv_obj_set_style_bg_grad_color(sky, lv_color_hex(bottom), 0);
-    lv_obj_set_style_bg_grad_dir(sky, LV_GRAD_DIR_VER, 0);
-    lv_obj_set_style_bg_opa(sky, LV_OPA_COVER, 0);
+    lv_obj_t *bg = lv_image_create(sky);
+    lv_obj_remove_flag(bg, LV_OBJ_FLAG_CLICKABLE);
+    bool lit = s->kind == SKY_CLEAR || s->kind == SKY_PARTLY;
+    if (lit && s->day) paint_sky(bg, top, bottom, 345, 130, s->dusk ? 0xffb070 : 0xa9d4ff, 230);
+    else if (lit) paint_sky(bg, top, bottom, 350, 130, 0x2a3a66, 170);
+    else paint_sky(bg, top, bottom, 0, 0, 0, 0);
 
-    uint32_t puff = s->day ? 0xffffff : 0x9aa4b2;
-    uint32_t grey = s->day ? 0xc9d1da : 0x5c6673;
-    int drops = s->heavy == BUDDY_WEATHER_HEAVY ? 48 : s->heavy == BUDDY_WEATHER_MODERATE ? 34 : 20;
+    /* Grey for rain, slate for storms, moonlit blue-grey by night. */
+    uint32_t cc = 0xffffff;
+    lv_opa_t ct = 0;
+    if (!s->day) { cc = 0x3a4458; ct = LV_OPA_60; }
+    if (s->kind == SKY_RAIN || s->kind == SKY_SNOW) { cc = s->day ? 0x7d8896 : 0x3a4250; ct = s->day ? LV_OPA_40 : LV_OPA_60; }
+    if (s->kind == SKY_STORM) { cc = 0x2c323c; ct = LV_OPA_70; }
+    int drops = s->heavy == BUDDY_WEATHER_HEAVY ? 46 : s->heavy == BUDDY_WEATHER_MODERATE ? 32 : 20;
+
+    if (lit) {
+        if (s->day) {
+            lv_obj_t *sn = sprite(sky, "sun");
+            if (sn) {
+                lv_obj_set_pos(sn, 345 - 130, 130 - 130);
+                if (s->dusk) tint(sn, 0xff8a3c, LV_OPA_40);
+                run(sn, set_opa, 205, 255, 2800, true, lv_anim_path_ease_in_out);   /* it breathes */
+            }
+        } else {
+            stars(sky, s->kind == SKY_CLEAR ? 30 : 16);
+            lv_obj_t *m = sprite(sky, "moon");
+            if (m) lv_obj_set_pos(m, 350 - 65, 130 - 65);
+        }
+    }
     switch (s->kind) {
-    case SKY_CLEAR:
-        if (s->day) sun(sky, s->dusk);
-        else {
-            stars(sky, 34);
-            moon(sky, top);
-        }
-        break;
-    case SKY_PARTLY:
-        if (s->day) sun(sky, s->dusk);
-        else {
-            stars(sky, 18);
-            moon(sky, top);
-        }
-        cloud(sky, 120, 200, puff, LV_OPA_90, 60000);
-        cloud(sky, 40, 150, puff, LV_OPA_70, 80000);
-        break;
-    case SKY_CLOUDY:
-        cloud(sky, 20, 260, grey, LV_OPA_80, 90000);
-        cloud(sky, 110, 220, puff, LV_OPA_80, 60000);
-        cloud(sky, 190, 180, grey, LV_OPA_60, 75000);
-        cloud(sky, 60, 160, puff, LV_OPA_60, 110000);
-        break;
-    case SKY_FOG:
-        fog(sky, s->day);
-        break;
+    case SKY_CLEAR: break;
+    case SKY_PARTLY: clouds(sky, 2, 120, 200, cc, ct, s->day ? LV_OPA_COVER : LV_OPA_70, 55); break;
+    case SKY_CLOUDY: clouds(sky, 3, -10, 170, cc, ct ? ct : LV_OPA_20, s->day ? LV_OPA_COVER : LV_OPA_70, 50); break;
+    case SKY_FOG: fog(sky, s->day); break;
     case SKY_RAIN:
-        cloud(sky, 0, 280, grey, LV_OPA_70, 80000);
-        cloud(sky, 70, 220, grey, LV_OPA_60, 60000);
+        clouds(sky, 3, -20, 160, cc, ct, LV_OPA_COVER, 45);
         rain(sky, drops, s->heavy == BUDDY_WEATHER_HEAVY);
         break;
     case SKY_SNOW:
-        cloud(sky, 0, 260, puff, LV_OPA_60, 90000);
+        clouds(sky, 3, -20, 160, cc, ct, LV_OPA_COVER, 60);
         snow(sky, s->heavy == BUDDY_WEATHER_HEAVY ? 60 : 40);
         break;
     case SKY_STORM:
-        cloud(sky, 0, 300, 0x4a525d, LV_OPA_90, 70000);
-        cloud(sky, 80, 240, 0x5a636f, LV_OPA_80, 55000);
-        rain(sky, 48, true);
+        clouds(sky, 3, -30, 150, cc, ct, LV_OPA_COVER, 40);
+        rain(sky, 46, true);
         lightning(sky);
         break;
     }
@@ -343,75 +453,29 @@ static void build_sky(lv_obj_t *sky, const scene_t *s)
 
 /* ---- small condition icons, in colour, for the hours and days ---- */
 
-static void mini_cloud(lv_obj_t *p, int x, int y, int w, uint32_t c)
+static lv_obj_t *mini_icon(lv_obj_t *parent, buddy_weather_icon_t icon, bool day)
 {
-    lv_obj_t *b = blob(p, w, w * 4 / 10, c, LV_OPA_COVER);
-    lv_obj_set_pos(b, x, y + w * 3 / 10);
-    lv_obj_t *l = blob(p, w * 5 / 10, w * 5 / 10, c, LV_OPA_COVER);
-    lv_obj_set_pos(l, x + w / 8, y + w / 8);
-    lv_obj_t *r = blob(p, w * 6 / 10, w * 6 / 10, c, LV_OPA_COVER);
-    lv_obj_set_pos(r, x + w * 3 / 10, y);
-}
-
-static lv_obj_t *mini_icon(lv_obj_t *parent, buddy_weather_icon_t icon)
-{
-    const int S = 30;
-    lv_obj_t *p = lv_obj_create(parent);
-    lv_obj_remove_style_all(p);
-    lv_obj_remove_flag(p, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(p, S, S);
-    switch (icon) {
-    case BUDDY_WEATHER_ICON_SUN: {
-        lv_obj_t *s = blob(p, 18, 18, 0xffd23f, LV_OPA_COVER);
-        lv_obj_center(s);
-        lv_obj_set_style_shadow_color(s, lv_color_hex(0xffd23f), 0);
-        lv_obj_set_style_shadow_width(s, 10, 0);
-        break;
+    static const char *const NAMES[] = {
+        [BUDDY_WEATHER_ICON_SUN] = "i_sun",   [BUDDY_WEATHER_ICON_MOON] = "i_moon",
+        [BUDDY_WEATHER_ICON_PARTLY] = NULL,   [BUDDY_WEATHER_ICON_CLOUD] = "i_cloud",
+        [BUDDY_WEATHER_ICON_FOG] = "i_fog",   [BUDDY_WEATHER_ICON_DRIZZLE] = "i_drizzle",
+        [BUDDY_WEATHER_ICON_RAIN] = "i_rain", [BUDDY_WEATHER_ICON_SNOW] = "i_snow",
+        [BUDDY_WEATHER_ICON_STORM] = "i_storm",
+    };
+    const char *n = icon == BUDDY_WEATHER_ICON_PARTLY ? (day ? "i_partly_day" : "i_partly_night") : NAMES[icon];
+    lv_obj_t *o = sprite(parent, n);
+    if (!o) {
+        /* No artwork on the card: keep the row's spacing. */
+        o = lv_obj_create(parent);
+        lv_obj_remove_style_all(o);
+        lv_obj_set_size(o, 40, 40);
     }
-    case BUDDY_WEATHER_ICON_MOON: {
-        lv_obj_t *m = blob(p, 18, 18, 0xf2f0e6, LV_OPA_COVER);
-        lv_obj_center(m);
-        lv_obj_t *bite = blob(p, 15, 15, 0x1d2840, LV_OPA_COVER);   /* a crescent, against the night */
-        lv_obj_set_pos(bite, 13, 3);
-        break;
-    }
-    case BUDDY_WEATHER_ICON_PARTLY: {
-        lv_obj_t *s = blob(p, 16, 16, 0xffd23f, LV_OPA_COVER);
-        lv_obj_set_pos(s, 2, 2);
-        mini_cloud(p, 6, 10, 24, 0xffffff);
-        break;
-    }
-    case BUDDY_WEATHER_ICON_CLOUD: mini_cloud(p, 2, 6, 26, 0xe6ebf0); break;
-    case BUDDY_WEATHER_ICON_FOG:
-        for (int i = 0; i < 3; i++) {
-            lv_obj_t *b = blob(p, 24 - i * 4, 4, 0xd0d6dc, LV_OPA_COVER);
-            lv_obj_set_pos(b, 3 + i * 2, 8 + i * 7);
-        }
-        break;
-    case BUDDY_WEATHER_ICON_DRIZZLE:
-    case BUDDY_WEATHER_ICON_RAIN:
-    case BUDDY_WEATHER_ICON_SNOW:
-    case BUDDY_WEATHER_ICON_STORM: {
-        mini_cloud(p, 2, 0, 26, 0xe6ebf0);
-        for (int i = 0; i < 3; i++) {
-            lv_obj_t *d;
-            if (icon == BUDDY_WEATHER_ICON_SNOW) {
-                d = blob(p, 4, 4, 0xffffff, LV_OPA_COVER);
-            } else if (icon == BUDDY_WEATHER_ICON_STORM && i == 1) {
-                d = blob(p, 4, 9, 0xffd23f, LV_OPA_COVER);
-                lv_obj_set_style_radius(d, 1, 0);
-            } else {
-                d = blob(p, 3, icon == BUDDY_WEATHER_ICON_DRIZZLE ? 5 : 8, 0x5ac8fa, LV_OPA_COVER);
-            }
-            lv_obj_set_pos(d, 7 + i * 7, 20);
-        }
-        break;
-    }
-    }
-    return p;
+    return o;
 }
 
 /* ---- the page ---- */
+
+static void on_sky_deleted(lv_event_t *e);
 
 static lv_obj_t *s_page, *s_sky, *s_body;
 static scene_t s_scene;
@@ -460,7 +524,8 @@ static void build_body(const buddy_weather_t *w)
     lv_obj_set_flex_flow(top, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(top, 0, 0);
-    text(top, BUI_TITLE, LV_OPA_COVER, w->place[0] ? w->place : w->from_gps ? "Here" : "My Location");
+    lv_obj_t *place = text(top, BUI_TITLE, LV_OPA_COVER, w->place[0] ? w->place : w->from_gps ? "Here" : "My Location");
+    lv_obj_set_style_pad_bottom(place, 6, 0);
     lv_obj_t *t = lv_label_create(top);
     degrees(b, sizeof(b), w->temp);
     lv_label_set_text(t, b);
@@ -498,7 +563,7 @@ static void build_body(const buddy_weather_t *w)
             if (i == 0) snprintf(b, sizeof(b), "Now");
             else clock_name(b, sizeof(b), h->hour);
             text(col, BUI_FOOTNOTE, LV_OPA_COVER, b);
-            mini_icon(col, buddy_weather_code_icon(h->code, h->is_day));
+            mini_icon(col, buddy_weather_code_icon(h->code, h->is_day), h->is_day);
             degrees(b, sizeof(b), h->temp);
             text(col, BUI_HEADLINE, LV_OPA_COVER, b);
         }
@@ -520,24 +585,25 @@ static void build_body(const buddy_weather_t *w)
             lv_obj_t *row = lv_obj_create(card);
             lv_obj_remove_style_all(row);
             lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_set_size(row, lv_pct(100), 32);
+            lv_obj_set_size(row, lv_pct(100), 44);
             lv_obj_t *n = text(row, BUI_HEADLINE, LV_OPA_COVER, i == 0 ? "Today" : WDAY[d->wday % 7]);
             lv_obj_align(n, LV_ALIGN_LEFT_MID, 0, 0);
-            lv_obj_t *ic = mini_icon(row, buddy_weather_code_icon(d->code, true));
-            lv_obj_align(ic, LV_ALIGN_LEFT_MID, 74, d->precip_prob >= 20 ? -5 : 0);
+            lv_obj_t *ic = mini_icon(row, buddy_weather_code_icon(d->code, true), true);
+            if (lv_obj_check_type(ic, &lv_image_class)) lv_image_set_scale(ic, 192);   /* 30 px in a list */
+            lv_obj_align(ic, LV_ALIGN_LEFT_MID, 70, d->precip_prob >= 20 ? -8 : 0);
             if (d->precip_prob >= 20) {
                 snprintf(b, sizeof(b), "%d%%", d->precip_prob);
                 lv_obj_t *pp = bui_text(row, BUI_CAPTION, 0x5ac8fa, b);
-                lv_obj_align(pp, LV_ALIGN_LEFT_MID, 74, 12);
+                lv_obj_align(pp, LV_ALIGN_LEFT_MID, 74, 14);
             }
             degrees(b, sizeof(b), d->min);
             lv_obj_t *l = text(row, BUI_HEADLINE, LV_OPA_60, b);
-            lv_obj_align(l, LV_ALIGN_LEFT_MID, 112, 0);
+            lv_obj_align(l, LV_ALIGN_LEFT_MID, 120, 0);
             degrees(b, sizeof(b), d->max);
             lv_obj_t *h = text(row, BUI_HEADLINE, LV_OPA_COVER, b);
             lv_obj_align(h, LV_ALIGN_RIGHT_MID, 0, 0);
             /* The bar: the week's range, this day's part of it lit cool to warm. */
-            const int BX = 158, BW = 100;
+            const int BX = 166, BW = 88;
             lv_obj_t *track = blob(row, BW, 5, 0x000000, LV_OPA_30);
             lv_obj_align(track, LV_ALIGN_LEFT_MID, BX, 0);
             int x0 = (int)((d->min - lo) / span * BW), x1 = (int)((d->max - lo) / span * BW);
@@ -632,6 +698,7 @@ void muse_weather_build(lv_obj_t *page)
     lv_obj_remove_flag(s_sky, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_size(s_sky, lv_pct(100), lv_pct(100));
     lv_obj_add_flag(s_sky, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_add_event_cb(s_sky, on_sky_deleted, LV_EVENT_DELETE, NULL);
 
     s_body = lv_obj_create(page);
     lv_obj_remove_style_all(s_body);
@@ -654,7 +721,13 @@ void muse_weather_build(lv_obj_t *page)
 
 void muse_weather_tick(void) { show(false); }
 
+static void on_sky_deleted(lv_event_t *e)
+{
+    (void)e;
+    art_free();
+}
+
 void muse_weather_close(void)
 {
-    s_page = s_sky = s_body = s_flash = NULL;
+    s_page = s_sky = s_body = s_flash = s_bolt = NULL;   /* the art goes with the page (on_sky_deleted) */
 }

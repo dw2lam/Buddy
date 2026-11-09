@@ -51,6 +51,7 @@ Tested by driving the real UI with simulated touch and GPS, on the board:
 10. Charging: the whole display ring fills as it charges, plus a charging animation when plugged in
 11. Weather: saved locations (swipe between them, as the iPhone's), pin the current place or a city (Open-Meteo geocoding to find one)
 12. Keyboard keys bigger: at 466 px a QWERTY key is ~3.4 mm wide (a phone's ~6 mm); a zoomed half-keyboard, keys twice the size, swipe or tap to the other half
+13. Settings: a Display & Brightness page (out of Sound): brightness, Always On and its dim level, sleep timer, auto brightness. The board has no light sensor, so "auto" follows the time of day: dimmer after sunset, from the weather's sunrise and sunset
 
 ## Backlog
 
