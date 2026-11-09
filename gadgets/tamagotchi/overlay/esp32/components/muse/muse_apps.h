@@ -23,3 +23,6 @@ const muse_app_t *muse_apps(int *count);
 /* Once the UI is up, with the display locked: background work such as a route. */
 void muse_apps_start(void);
 void muse_apps_toggle_recorder(void);
+
+/* After an app closes: frees what the apps share (the file list) when nothing needs it. */
+void muse_apps_release(void);

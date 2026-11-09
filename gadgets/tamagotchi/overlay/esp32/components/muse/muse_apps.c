@@ -824,6 +824,19 @@ const muse_app_t *muse_apps(int *count)
     return APPS;
 }
 
+/* An app has closed: what the apps share goes too, unless music is still
+ * playing through its list (the next track comes from it). */
+void muse_apps_release(void)
+{
+    muse_media_status_t m;
+    muse_media_status(&m);
+    if (m.state == MUSE_MEDIA_PLAYING || m.state == MUSE_MEDIA_PAUSED || !s_names) return;
+    heap_caps_free(s_names);
+    s_names = NULL;
+    s_names_n = 0;
+    s_track = -1;
+}
+
 void muse_apps_start(void)
 {
     buddy_point_t *pts = heap_caps_malloc(TRACK_MAX * sizeof(buddy_point_t), MUSE_BIG_CAPS);

@@ -39,6 +39,7 @@ static void on_popped(void *arg)
         s_open->close();
     }
     s_open = NULL;
+    muse_apps_release();   /* a closed app keeps nothing */
     muse_ui_set_swipe_enabled(true);
 }
 
