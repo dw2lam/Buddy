@@ -43,17 +43,17 @@ Tested by driving the real UI with simulated touch and GPS, on the board:
 2. [done 547562d] Clean home: the Wi-Fi and battery icons go (they blink); a Quick Actions page to the left of the face with Wi-Fi, battery, mute, mic, AirPlay, Always on, brightness, sleep and power
 3. [done 5c3eefa] Swipe up from the very bottom edge to close an app, with a floating bar that shows only while dragging (built; to test)
 4. [done 5c3eefa] Keyboard: full QWERTY for the circle, Done as the editor's pill at the bottom (built; to test)
-5. [done 5c3eefa; to do: free its ~1.7 MB of PSRAM and the internal fragmentation on stop] AirPlay switch in Music, off by default so it costs no RAM or power (built; to test)
+5. [done 5c3eefa; stop now frees the receiver (PSRAM) and its buffers moved out of internal RAM; to test on the board] AirPlay switch in Music, off by default so it costs no RAM or power (built; to test)
 6. [done 9b59184] Weather art redone: pre-rendered soft clouds, sun glow, moon, rain, snow, fog, lightning and colour icons, kept on the SD card; dithered sky
 7. [done: clock + date + weather complication on the face, chosen in the editor] Clock: set from the network (SNTP, zone from the weather's offset); on the face on/off, layouts Clock and Clock + date; a weather complication on/off
-8. Always on styles: clock + avatar; weather background (from the Weather app) with the forecast
+8. [built: Settings > Display > Muse dozing / Clock / Weather; to test on the board] Always on styles: clock + avatar; weather background (from the Weather app) with the forecast
 9. [done 291e834] Boot screen: an Apple-style spinning loader
-10. Charging: the whole display ring fills as it charges, plus a charging animation when plugged in
-11. Weather: saved locations (swipe between them, as the iPhone's), pin the current place or a city (Open-Meteo geocoding to find one)
-12. Keyboard keys bigger: at 466 px a QWERTY key is ~3.4 mm wide (a phone's ~6 mm); a zoomed half-keyboard, keys twice the size, swipe or tap to the other half
+10. [built: muse_charge.c, bench charge=82; to test with a battery] Charging: the whole display ring fills as it charges, plus a charging animation when plugged in
+11. [built: swipe between places, + City (search), Pin, Remove; to test on the board] Weather: saved locations (swipe between them, as the iPhone's), pin the current place or a city (Open-Meteo geocoding to find one)
+12. [done dfcf293] Keyboard keys bigger: at 466 px a QWERTY key is ~3.4 mm wide (a phone's ~6 mm); a zoomed half-keyboard, keys twice the size, swipe or tap to the other half
 13. [done] Settings: a Display & Brightness page (out of Sound): brightness, Always On and its dim level, sleep timer, auto brightness. The board has no light sensor, so "auto" follows the time of day: dimmer after sunset, from the weather's sunrise and sunset
-14. [viewer done 6cbd7c5, ~25 fps pan; full packs need a card reader] Maps: offline Ontario packs (London - Waterloo - Toronto, day and night, built: scripts/gen_map_pack.py, docs/MAPS.md); on-device viewer muse_map.c (tile cache, loader task, compose per frame, fling, zoom) written, needs testing on the board; the full packs go onto the card through a card reader
-15. Directions, offline: driving, walking and biking. A road graph per mode from the same OSM extract, built on the Mac and paged from the card; driving with a contraction hierarchy (long routes in ~100 ms), walking and biking with A*. Biking prefers cycleways, bike lanes and quiet streets, avoids highways (bicycle=no) and counts hills if elevation data is added; turn-by-turn with street names
+14. [done: full packs on the card over Wi-Fi, 60 fps while moving (ac86d58), Wi-Fi location (a16a2ce)] Maps: offline Ontario packs (London - Waterloo - Toronto, day and night, built: scripts/gen_map_pack.py, docs/MAPS.md); on-device viewer muse_map.c (tile cache, loader task, compose per frame, fling, zoom) written, needs testing on the board; the full packs go onto the card through a card reader
+15. [done 214ade3: long-press a pin, car/walk/bike, route line, turn list; next: live turn-by-turn with GPS, search by name, turn restrictions] Directions, offline: driving, walking and biking. A road graph per mode from the same OSM extract, built on the Mac and paged from the card; driving with a contraction hierarchy (long routes in ~100 ms), walking and biking with A*. Biking prefers cycleways, bike lanes and quiet streets, avoids highways (bicycle=no) and counts hills if elevation data is added; turn-by-turn with street names
 
 ## Backlog
 

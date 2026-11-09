@@ -355,6 +355,49 @@ esp_err_t buddy_weather_start(const buddy_weather_config_t *config)
     return ESP_OK;
 }
 
+bool buddy_weather_fetch_at(double lat, double lon, const char *name, buddy_weather_t *out)
+{
+    char url[640];
+    lat = round(lat * 100) / 100;
+    lon = round(lon * 100) / 100;
+    const bool f = s_cfg.fahrenheit;
+    snprintf(url, sizeof(url), FORECAST_URL "?latitude=%.2f&longitude=%.2f%s" BUDDY_WEATHER_QUERY, lat, lon,
+             f ? "&temperature_unit=fahrenheit&wind_speed_unit=mph" : "");
+    char *body = http_get(url, name);
+    if (!body) return false;
+    bool ok = buddy_weather_parse(body, out);
+    free(body);
+    if (!ok) return false;
+    out->lat = lat;
+    out->lon = lon;
+    snprintf(out->place, sizeof(out->place), "%s", name);
+    out->from_gps = false;
+    out->fetched_ms = uptime_ms();
+    return true;
+}
+
+int buddy_weather_geocode(const char *query, buddy_weather_place_t *out, int max)
+{
+    /* The name, URL-encoded. */
+    char q[96], url[200];
+    size_t n = 0;
+    for (const unsigned char *c = (const unsigned char *)query; *c && n < sizeof(q) - 4; c++) {
+        if ((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '-' || *c == '.') {
+            q[n++] = (char)*c;
+        } else {
+            n += (size_t)snprintf(q + n, sizeof(q) - n, "%%%02X", *c);
+        }
+    }
+    q[n] = 0;
+    snprintf(url, sizeof(url), "https://geocoding-api.open-meteo.com/v1/search?name=%s&count=%d&language=en&format=json",
+             q, max);
+    char *body = http_get(url, "geocode");
+    if (!body) return -1;
+    int got = buddy_weather_parse_geocode(body, out, max);
+    free(body);
+    return got;
+}
+
 bool buddy_weather_get(buddy_weather_t *out)
 {
     if (!s_have) {

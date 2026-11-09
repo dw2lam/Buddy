@@ -95,6 +95,13 @@ typedef struct {
     buddy_weather_day_t days[BUDDY_WEATHER_DAYS];       /* [0] is today */
 } buddy_weather_t;
 
+/* A place found by name (Open-Meteo geocoding). */
+typedef struct {
+    char name[40];      /* "Waterloo" */
+    char region[40];    /* "Ontario, Canada" */
+    double lat, lon;
+} buddy_weather_place_t;
+
 typedef struct {
     /* Optional: a position fix. False when there's none, and IP geolocation
      * is used instead. Called on the weather task. */
@@ -120,6 +127,12 @@ bool buddy_weather_get(buddy_weather_t *out);
 void buddy_weather_refresh(void);
 /* Switches units; the current result is converted in place, no refetch. */
 void buddy_weather_set_fahrenheit(bool fahrenheit);
+/* Blocking, from a task of the caller's (TLS: a PSRAM stack is fine): the
+ * forecast for one place (a saved city), named `name`. False on any failure. */
+bool buddy_weather_fetch_at(double lat, double lon, const char *name, buddy_weather_t *out);
+/* Blocking: places matching `query` (a city's name), up to max. -1 on a
+ * network failure. */
+int buddy_weather_geocode(const char *query, buddy_weather_place_t *out, int max);
 /* Seconds since the result was current, or -1 when it can't be told (cached
  * data and the clock isn't set). */
 int64_t buddy_weather_age_s(const buddy_weather_t *w);
@@ -139,6 +152,9 @@ bool buddy_weather_parse(const char *json, buddy_weather_t *out);
 void buddy_weather_set_units(buddy_weather_t *w, bool fahrenheit);
 /* An ip-api.com /json response: false unless it located the address. */
 bool buddy_weather_parse_place(const char *json, double *lat, double *lon, char *city, size_t city_len);
+
+/* An Open-Meteo /v1/search response: how many places went into out (0: none). */
+int buddy_weather_parse_geocode(const char *json, buddy_weather_place_t *out, int max);
 
 /* The cache file: the place it was for, plus the raw forecast. encode
  * returns a malloc'd string (cJSON's allocator) or NULL. */

@@ -529,6 +529,22 @@ void audio_receiver_set_client_control(uint32_t client_ip,
            client_control_port);
 }
 
+/* Buddy: everything init made, given back (AirPlay switched off keeps
+ * nothing; the next start inits again). Call after audio_receiver_stop. */
+void audio_receiver_deinit(void) {
+  audio_buffer_deinit(&receiver.buffer);
+  free(receiver.decrypt_buffer);
+  receiver.decrypt_buffer = NULL;
+  free(receiver.timing.pending_frame);
+  receiver.timing.pending_frame = NULL;
+  receiver.timing.pending_frame_capacity = 0;
+  audio_stream_destroy(receiver.realtime_stream);
+  audio_stream_destroy(receiver.buffered_stream);
+  receiver.realtime_stream = NULL;
+  receiver.buffered_stream = NULL;
+  receiver.stream = NULL;
+}
+
 void audio_receiver_stop(void) {
   if (receiver.realtime_stream && receiver.realtime_stream->ops &&
       receiver.realtime_stream->ops->stop) {

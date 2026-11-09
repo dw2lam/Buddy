@@ -326,3 +326,29 @@ bool buddy_weather_cache_decode(const char *json, buddy_weather_t *out)
     cJSON_Delete(root);
     return ok;
 }
+
+int buddy_weather_parse_geocode(const char *json, buddy_weather_place_t *out, int max)
+{
+    cJSON *root = json ? cJSON_Parse(json) : NULL;
+    const cJSON *results = cJSON_GetObjectItemCaseSensitive(root, "results");
+    int n = 0;
+    const cJSON *r;
+    cJSON_ArrayForEach(r, results) {
+        if (n >= max) break;
+        const cJSON *name = cJSON_GetObjectItemCaseSensitive(r, "name");
+        const cJSON *la = cJSON_GetObjectItemCaseSensitive(r, "latitude");
+        const cJSON *lo = cJSON_GetObjectItemCaseSensitive(r, "longitude");
+        if (!cJSON_IsString(name) || !cJSON_IsNumber(la) || !cJSON_IsNumber(lo)) continue;
+        const cJSON *admin = cJSON_GetObjectItemCaseSensitive(r, "admin1");
+        const cJSON *country = cJSON_GetObjectItemCaseSensitive(r, "country");
+        buddy_weather_place_t *p = &out[n++];
+        snprintf(p->name, sizeof(p->name), "%s", name->valuestring);
+        snprintf(p->region, sizeof(p->region), "%s%s%s", cJSON_IsString(admin) ? admin->valuestring : "",
+                 cJSON_IsString(admin) && cJSON_IsString(country) ? ", " : "",
+                 cJSON_IsString(country) ? country->valuestring : "");
+        p->lat = la->valuedouble;
+        p->lon = lo->valuedouble;
+    }
+    cJSON_Delete(root);
+    return n;
+}

@@ -21,10 +21,16 @@
 #include "buddy_ui.h"
 #include "buddy_weather.h"
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
 #include "esp_random.h"
 #include "muse_ui.h"
 #include "muse_wifi.h"
+#include "muse_qwerty.h"
+#include "muse_settings.h"
+#include "muse_settings_ui.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 /* ---- the data ---- */
 
@@ -561,6 +567,356 @@ static void clock_name(char *b, size_t n, int hour)
     snprintf(b, n, "%d%s", h, hour < 12 ? "AM" : "PM");
 }
 
+/* ---- places: here, and the cities saved (swipe between them) ---- */
+
+#define PLACES_MAX 6
+#define FOUND_MAX 5
+#define PLACE_FRESH_MS (30 * 60 * 1000)
+
+typedef struct {
+    char name[40];
+    double lat, lon;
+} wplace_t;
+
+static wplace_t s_places[PLACES_MAX];   /* [0] is here: its weather is buddy_weather's own */
+static int s_nplaces = 1, s_cur, s_shown_cur = -1;
+static buddy_weather_t *s_pw[PLACES_MAX];
+static volatile bool s_pw_ok[PLACES_MAX];
+static volatile int64_t s_pw_at[PLACES_MAX];
+static TaskHandle_t s_worker;
+static volatile int s_fetch = -1;        /* the place the worker's fetching */
+static char s_query[64];
+static buddy_weather_place_t s_found[FOUND_MAX];
+static volatile int s_nfound = -2;        /* -2 nothing asked, -1 searching or failed... */
+static volatile bool s_searching, s_found_new;
+static lv_obj_t *s_dots, *s_sheet, *s_sheet_ta, *s_sheet_list;
+static void show(bool force);
+
+static void places_load(void)
+{
+    s_nplaces = 1;
+    snprintf(s_places[0].name, sizeof(s_places[0].name), "My Location");
+    char buf[400];
+    snprintf(buf, sizeof(buf), "%s", muse_settings_wx_places());
+    for (char *it = strtok(buf, ";"); it && s_nplaces < PLACES_MAX; it = strtok(NULL, ";")) {
+        char *a = strchr(it, '|'), *b = a ? strchr(a + 1, '|') : NULL;
+        if (!a || !b) continue;
+        *a = *b = '\0';
+        wplace_t *p = &s_places[s_nplaces++];
+        snprintf(p->name, sizeof(p->name), "%s", it);
+        p->lat = atof(a + 1);
+        p->lon = atof(b + 1);
+    }
+}
+
+static void places_save(void)
+{
+    char buf[400];
+    int n = 0;
+    buf[0] = '\0';
+    for (int i = 1; i < s_nplaces && n < (int)sizeof(buf) - 60; i++) {
+        n += snprintf(buf + n, sizeof(buf) - n, "%s%s|%.4f|%.4f", i > 1 ? ";" : "", s_places[i].name, s_places[i].lat,
+                      s_places[i].lon);
+    }
+    muse_settings_set_wx_places(buf);
+}
+
+/* The network work, off the UI task: a saved city's forecast, or a search. */
+static void worker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        int i = s_fetch;
+        if (i > 0 && i < s_nplaces) {
+            if (!s_pw[i]) s_pw[i] = heap_caps_malloc(sizeof(buddy_weather_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            buddy_weather_t *w = heap_caps_malloc(sizeof(*w), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (w && s_pw[i] && buddy_weather_fetch_at(s_places[i].lat, s_places[i].lon, s_places[i].name, w)) {
+                memcpy(s_pw[i], w, sizeof(*w));
+                s_pw_ok[i] = true;
+            }
+            s_pw_at[i] = esp_timer_get_time() / 1000;   /* tried: not again for a while either way */
+            heap_caps_free(w);
+            s_fetch = -1;
+            continue;
+        }
+        if (s_searching) {
+            int n = buddy_weather_geocode(s_query, s_found, FOUND_MAX);
+            s_nfound = n;
+            s_searching = false;
+            s_found_new = true;
+            continue;
+        }
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    }
+}
+
+static void wake_worker(void)
+{
+    if (!s_worker) {
+        xTaskCreatePinnedToCoreWithCaps(worker, "wx_places", 8192, NULL, 3, &s_worker, tskNO_AFFINITY,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    if (s_worker) xTaskNotifyGive(s_worker);
+}
+
+static void paint_dots(void)
+{
+    if (!s_dots) return;
+    lv_obj_clean(s_dots);
+    lv_obj_set_flag(s_dots, LV_OBJ_FLAG_HIDDEN, s_nplaces < 2);
+    for (int i = 0; i < s_nplaces; i++) {
+        lv_obj_t *d = lv_obj_create(s_dots);
+        lv_obj_remove_style_all(d);
+        lv_obj_set_size(d, 7, 7);
+        lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(d, lv_color_white(), 0);
+        lv_obj_set_style_bg_opa(d, i == s_cur ? LV_OPA_COVER : LV_OPA_40, 0);
+    }
+}
+
+static void go_place(int i)
+{
+    if (i < 0 || i >= s_nplaces || i == s_cur) return;
+    s_cur = i;
+    paint_dots();
+    show(true);
+    lv_obj_scroll_to_y(s_body, 0, LV_ANIM_OFF);
+}
+
+static void on_gesture(lv_event_t *e)
+{
+    lv_dir_t d = lv_indev_get_gesture_dir(lv_indev_active());
+    /* Between places; a right swipe on the first one still goes back (the page's own). */
+    if (d == LV_DIR_LEFT && s_cur + 1 < s_nplaces) {
+        go_place(s_cur + 1);
+        lv_event_stop_bubbling(e);
+    } else if (d == LV_DIR_RIGHT && s_cur > 0) {
+        go_place(s_cur - 1);
+        lv_event_stop_bubbling(e);
+    }
+}
+
+/* ---- adding a city: type its name, pick it from what's found ---- */
+
+static void close_sheet(void)
+{
+    if (!s_sheet) return;
+    lv_obj_t *sh = s_sheet;
+    s_sheet = s_sheet_ta = s_sheet_list = NULL;
+    lv_obj_delete_async(sh);
+}
+
+static void on_sheet_x(lv_event_t *e)
+{
+    (void)e;
+    close_sheet();
+}
+
+static void on_found(lv_event_t *e)
+{
+    int k = (int)(intptr_t)lv_event_get_user_data(e);
+    if (k < 0 || k >= s_nfound || s_nplaces >= PLACES_MAX) return;
+    wplace_t *p = &s_places[s_nplaces];
+    snprintf(p->name, sizeof(p->name), "%s", s_found[k].name);
+    p->lat = s_found[k].lat;
+    p->lon = s_found[k].lon;
+    s_pw_ok[s_nplaces] = false;
+    s_pw_at[s_nplaces] = 0;
+    s_nplaces++;
+    places_save();
+    close_sheet();
+    go_place(s_nplaces - 1);
+}
+
+static void sheet_results(void)
+{
+    if (!s_sheet_list) return;
+    lv_obj_clean(s_sheet_list);
+    if (s_searching) {
+        bui_text(s_sheet_list, BUI_BODY, 0x8e8e93, "Searching...");
+        return;
+    }
+    if (s_nfound <= 0) {
+        bui_text(s_sheet_list, BUI_BODY, 0x8e8e93, s_nfound < 0 ? "Couldn't search (Wi-Fi?)" : "Nothing by that name");
+        return;
+    }
+    for (int k = 0; k < s_nfound; k++) {
+        lv_obj_t *r = lv_button_create(s_sheet_list);
+        lv_obj_remove_style_all(r);
+        lv_obj_set_size(r, 330, LV_SIZE_CONTENT);
+        lv_obj_set_style_bg_color(r, lv_color_hex(0x1c1c1e), 0);
+        lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(r, lv_color_hex(0x2c2c2e), LV_STATE_PRESSED);
+        lv_obj_set_style_radius(r, 16, 0);
+        lv_obj_set_style_pad_all(r, 12, 0);
+        lv_obj_add_event_cb(r, on_found, LV_EVENT_CLICKED, (void *)(intptr_t)k);
+        lv_obj_t *n = bui_text(r, BUI_HEADLINE, 0xffffff, s_found[k].name);
+        lv_obj_align(n, LV_ALIGN_TOP_LEFT, 0, 0);
+        lv_obj_t *g = bui_text(r, BUI_FOOTNOTE, 0x8e8e93, s_found[k].region);
+        lv_obj_align(g, LV_ALIGN_TOP_LEFT, 0, 28);
+    }
+}
+
+static void on_search(lv_event_t *e)
+{
+    (void)e;
+    const char *q = s_sheet_ta ? lv_textarea_get_text(s_sheet_ta) : "";
+    while (*q == ' ') q++;
+    if (!*q) {
+        close_sheet();
+        return;
+    }
+    snprintf(s_query, sizeof(s_query), "%s", q);
+    s_nfound = -1;
+    s_searching = true;
+    wake_worker();
+    /* The keyboard gives way to what's found. */
+    lv_obj_t *sheet = s_sheet;
+    lv_obj_clean(sheet);
+    s_sheet_ta = NULL;
+    lv_obj_set_flex_flow(sheet, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(sheet, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_top(sheet, 60, 0);
+    lv_obj_set_style_pad_bottom(sheet, 100, 0);
+    lv_obj_set_style_pad_row(sheet, 8, 0);
+    lv_obj_add_flag(sheet, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(sheet, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(sheet, LV_SCROLLBAR_MODE_OFF);
+    bui_text(sheet, BUI_HEADLINE, 0xffffff, s_query);
+    s_sheet_list = lv_obj_create(sheet);
+    lv_obj_remove_style_all(s_sheet_list);
+    lv_obj_set_size(s_sheet_list, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(s_sheet_list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_sheet_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(s_sheet_list, 8, 0);
+    lv_obj_t *x = lv_button_create(sheet);
+    lv_obj_remove_style_all(x);
+    lv_obj_add_flag(x, LV_OBJ_FLAG_FLOATING);
+    lv_obj_set_size(x, 136, 44);
+    lv_obj_align(x, LV_ALIGN_BOTTOM_MID, 0, -36);
+    lv_obj_set_style_radius(x, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(x, lv_color_hex(0x2c2c2e), 0);
+    lv_obj_set_style_bg_opa(x, LV_OPA_COVER, 0);
+    lv_obj_add_event_cb(x, on_sheet_x, LV_EVENT_CLICKED, NULL);
+    lv_obj_center(bui_text(x, BUI_HEADLINE, 0xffffff, "Cancel"));
+    sheet_results();
+}
+
+static void open_add(void)
+{
+    if (s_sheet || s_nplaces >= PLACES_MAX) return;
+    muse_settings_ui_drop_text();   /* the keyboard is one at a time */
+    s_sheet = lv_obj_create(lv_screen_active());
+    lv_obj_remove_style_all(s_sheet);
+    lv_obj_set_size(s_sheet, lv_pct(100), lv_pct(100));
+    lv_obj_remove_flag(s_sheet, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_sheet, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(s_sheet, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_sheet, LV_OPA_COVER, 0);
+    lv_obj_t *x = lv_button_create(s_sheet);
+    lv_obj_remove_style_all(x);
+    lv_obj_set_size(x, 44, 44);
+    lv_obj_set_ext_click_area(x, 8);
+    lv_obj_align(x, LV_ALIGN_TOP_MID, 0, 22);
+    lv_obj_add_event_cb(x, on_sheet_x, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *xl = lv_label_create(x);
+    lv_label_set_text(xl, LV_SYMBOL_CLOSE);
+    lv_obj_set_style_text_color(xl, lv_color_hex(0x8e8e93), 0);
+    lv_obj_center(xl);
+    s_sheet_ta = lv_textarea_create(s_sheet);
+    lv_textarea_set_one_line(s_sheet_ta, true);
+    lv_textarea_set_max_length(s_sheet_ta, 60);
+    lv_textarea_set_placeholder_text(s_sheet_ta, "City");
+    lv_obj_set_size(s_sheet_ta, 340, 48);
+    lv_obj_align(s_sheet_ta, LV_ALIGN_TOP_MID, 0, 72);
+    lv_obj_set_style_text_font(s_sheet_ta, bui_font(BUI_BODY), 0);
+    lv_obj_set_style_text_color(s_sheet_ta, lv_color_white(), 0);
+    lv_obj_set_style_text_color(s_sheet_ta, lv_color_hex(0x8e8e93), LV_PART_TEXTAREA_PLACEHOLDER);
+    lv_obj_set_style_bg_color(s_sheet_ta, lv_color_hex(0x1c1c1e), 0);
+    lv_obj_set_style_bg_opa(s_sheet_ta, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_sheet_ta, 0, 0);
+    lv_obj_set_style_radius(s_sheet_ta, 24, 0);
+    lv_obj_set_style_pad_hor(s_sheet_ta, 18, 0);
+    lv_obj_set_style_pad_ver(s_sheet_ta, 12, 0);
+    lv_obj_add_state(s_sheet_ta, LV_STATE_FOCUSED);
+    lv_obj_t *kb = muse_qwerty_create(s_sheet, s_sheet_ta);
+    lv_obj_align(kb, LV_ALIGN_TOP_MID, 0, 128);
+    lv_obj_add_event_cb(kb, on_search, LV_EVENT_READY, NULL);
+    muse_qwerty_reset(kb, false);
+    muse_qwerty_set_done_text("Search");
+}
+
+static void on_add(lv_event_t *e)
+{
+    (void)e;
+    open_add();
+}
+
+/* Pinning here: the place the weather found, kept as a city. */
+static void on_pin(lv_event_t *e)
+{
+    (void)e;
+    static buddy_weather_t w;
+    if (s_nplaces >= PLACES_MAX || !buddy_weather_get(&w)) return;
+    wplace_t *p = &s_places[s_nplaces];
+    snprintf(p->name, sizeof(p->name), "%s", w.place[0] ? w.place : "Pinned");
+    p->lat = w.lat;
+    p->lon = w.lon;
+    s_pw_ok[s_nplaces] = false;
+    s_pw_at[s_nplaces] = 0;
+    s_nplaces++;
+    places_save();
+    go_place(s_nplaces - 1);
+}
+
+static void on_remove(lv_event_t *e)
+{
+    (void)e;
+    int i = s_cur;
+    if (i <= 0 || i >= s_nplaces) return;
+    for (int k = i; k < s_nplaces - 1; k++) {
+        s_places[k] = s_places[k + 1];
+        buddy_weather_t *t = s_pw[k];
+        s_pw[k] = s_pw[k + 1];
+        s_pw[k + 1] = t;
+        s_pw_ok[k] = s_pw_ok[k + 1];
+        s_pw_at[k] = s_pw_at[k + 1];
+    }
+    s_nplaces--;
+    s_pw_ok[s_nplaces] = false;
+    places_save();
+    s_cur = -1;
+    go_place(i - 1);
+}
+
+static lv_obj_t *small_pill(lv_obj_t *parent, const char *text, lv_event_cb_t cb)
+{
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_size(b, 120, 40);
+    lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(b, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_30, 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_50, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_center(bui_text(b, BUI_SUBHEADLINE, 0xffffff, text));
+    return b;
+}
+
+/* At the end of the page: keep this place, drop it, or add another. */
+static void place_controls(void)
+{
+    lv_obj_t *row = lv_obj_create(s_body);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(row, 12, 0);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    if (s_cur == 0) small_pill(row, LV_SYMBOL_GPS " Pin", on_pin);
+    else small_pill(row, LV_SYMBOL_TRASH " Remove", on_remove);
+    if (s_nplaces < PLACES_MAX) small_pill(row, LV_SYMBOL_PLUS " City", on_add);
+}
+
 static void build_body(const buddy_weather_t *w)
 {
     lv_obj_clean(s_body);
@@ -689,14 +1045,19 @@ static void build_body(const buddy_weather_t *w)
     if (age >= 0 && age < 7200) snprintf(b, sizeof(b), "Updated %d min ago \xC2\xB7 Open-Meteo", (int)(age / 60));
     else snprintf(b, sizeof(b), "Open-Meteo");
     text(s_body, BUI_CAPTION, LV_OPA_60, b);
+    place_controls();
 }
 
 static void build_empty(void)
 {
     lv_obj_clean(s_body);
     s_n_cards = 0;
+    char msg[80];
+    if (s_cur > 0) snprintf(msg, sizeof(msg), "%s", s_places[s_cur].name);
     lv_obj_t *l = text(s_body, BUI_HEADLINE, LV_OPA_COVER,
-                       muse_wifi_connected() ? "Finding your weather" : "Connect to Wi-Fi to see the weather");
+                       !muse_wifi_connected() ? "Connect to Wi-Fi to see the weather"
+                       : s_cur > 0            ? msg
+                                              : "Finding your weather");
     lv_obj_set_width(l, 300);
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_pad_top(l, 120, 0);
@@ -716,7 +1077,24 @@ static void show(bool force)
     if (!s_page) return;
     buddy_weather_t *w = heap_caps_malloc(sizeof(*w), MALLOC_CAP_SPIRAM);
     if (!w) return;
-    bool have = buddy_weather_get(w);
+    bool have;
+    if (s_cur == 0) {
+        have = buddy_weather_get(w);
+    } else {
+        /* A saved city: its own forecast, fetched when shown and kept half an hour. */
+        int64_t now = esp_timer_get_time() / 1000;
+        if ((!s_pw_ok[s_cur] || now - s_pw_at[s_cur] > PLACE_FRESH_MS) && (!s_pw_at[s_cur] || now - s_pw_at[s_cur] > 60000) &&
+            s_fetch < 0) {
+            s_fetch = s_cur;
+            wake_worker();
+        }
+        have = s_pw_ok[s_cur];
+        if (have) memcpy(w, s_pw[s_cur], sizeof(*w));
+    }
+    if (s_cur != s_shown_cur) {
+        s_shown_cur = s_cur;
+        force = true;
+    }
     if (!have) {
         if (!s_shown_empty || force) {
             scene_t s = { .kind = SKY_CLOUDY, .day = true };
@@ -740,6 +1118,28 @@ static void show(bool force)
         s_shown_fetched = w->fetched_ms;
     }
     heap_caps_free(w);
+}
+
+bool muse_weather_sky(uint32_t *top, uint32_t *bottom)
+{
+    static buddy_weather_t w;
+    if (!buddy_weather_get(&w)) return false;
+    scene_t sc;
+    scene_for(&w, &sc);
+    sky_colors(&sc, top, bottom);
+    return true;
+}
+
+const lv_image_dsc_t *muse_weather_icon(buddy_weather_icon_t i, bool day)
+{
+    static const char *const NAMES[] = {
+        [BUDDY_WEATHER_ICON_SUN] = "i_sun",   [BUDDY_WEATHER_ICON_MOON] = "i_moon",
+        [BUDDY_WEATHER_ICON_PARTLY] = NULL,   [BUDDY_WEATHER_ICON_CLOUD] = "i_cloud",
+        [BUDDY_WEATHER_ICON_FOG] = "i_fog",   [BUDDY_WEATHER_ICON_DRIZZLE] = "i_drizzle",
+        [BUDDY_WEATHER_ICON_RAIN] = "i_rain", [BUDDY_WEATHER_ICON_SNOW] = "i_snow",
+        [BUDDY_WEATHER_ICON_STORM] = "i_storm",
+    };
+    return art(i == BUDDY_WEATHER_ICON_PARTLY ? (day ? "i_partly_day" : "i_partly_night") : NAMES[i]);
 }
 
 const lv_image_dsc_t *muse_weather_now(char *temp, size_t n)
@@ -783,6 +1183,20 @@ void muse_weather_build(lv_obj_t *page)
     lv_obj_add_flag(s_body, LV_OBJ_FLAG_SCROLL_MOMENTUM);
     lv_obj_add_event_cb(s_body, on_body_scroll, LV_EVENT_ALL, NULL);
 
+    lv_obj_add_event_cb(s_body, on_gesture, LV_EVENT_GESTURE, NULL);
+    places_load();
+    s_cur = 0;
+    s_shown_cur = -1;
+    s_dots = lv_obj_create(page);
+    lv_obj_remove_style_all(s_dots);
+    lv_obj_add_flag(s_dots, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_FLOATING);
+    lv_obj_remove_flag(s_dots, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(s_dots, LV_SIZE_CONTENT, 10);
+    lv_obj_set_flex_flow(s_dots, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(s_dots, 7, 0);
+    lv_obj_align(s_dots, LV_ALIGN_BOTTOM_MID, 0, -22);
+    paint_dots();
+
     lv_obj_move_foreground(lv_obj_get_child(page, 1));   /* back, over everything */
     s_shown_empty = false;
     s_shown_observed = -1;
@@ -790,7 +1204,14 @@ void muse_weather_build(lv_obj_t *page)
     buddy_weather_refresh();
 }
 
-void muse_weather_tick(void) { show(false); }
+void muse_weather_tick(void)
+{
+    show(false);
+    if (s_sheet_list && s_found_new) {
+        s_found_new = false;
+        sheet_results();
+    }
+}
 
 static void on_body_scroll(lv_event_t *e)
 {
@@ -808,6 +1229,8 @@ static void on_sky_deleted(lv_event_t *e)
 
 void muse_weather_close(void)
 {
+    close_sheet();
+    s_dots = NULL;
     s_page = s_sky = s_body = s_flash = s_bolt = NULL;
     s_n_cards = 0;
     s_scrolling = false;   /* the art goes with the page (on_sky_deleted) */

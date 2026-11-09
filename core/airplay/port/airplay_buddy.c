@@ -32,6 +32,7 @@ static airplay_config_t s_cfg;
 static bool s_ready, s_running;
 
 static void airplay_stop_parts(void);
+static bool s_receiver_ready;   /* the receiver's buffers exist (freed on stop) */
 
 void wifi_get_mac_str(char *mac_str, size_t len) {
   uint8_t mac[6];
@@ -70,10 +71,13 @@ esp_err_t airplay_start(const airplay_config_t *config) {
   airplay_settings_set_name(config->name);
   airplay_output_set_sink(&config->sink);
   esp_err_t err;
-  if (!s_ready) {
-    /* Once: the keys, the receiver's buffers (PSRAM), the event hook. */
-    if ((err = hap_init()) != ESP_OK) return err;
+  if (!s_receiver_ready) {
     if ((err = audio_receiver_init()) != ESP_OK) return err;
+    s_receiver_ready = true;
+  }
+  if (!s_ready) {
+    /* Once: the keys, the output, the event hook. */
+    if ((err = hap_init()) != ESP_OK) return err;
     if ((err = audio_output_init()) != ESP_OK) return err;
     if ((err = playback_control_init()) != ESP_OK) return err;
     rtsp_events_register(on_rtsp, NULL);
@@ -112,6 +116,10 @@ static void airplay_stop_parts(void) {
 void airplay_stop(void) {
   if (!s_running) return;
   airplay_stop_parts();
+  /* Off is off: the receiver's buffers (~1.7 MB of PSRAM, and some internal
+   * RAM) go too; the next start makes them again. */
+  audio_receiver_deinit();
+  s_receiver_ready = false;
   playback_control_set_source(PLAYBACK_SOURCE_NONE);
   s_running = false;
   ESP_LOGI(TAG, "stopped");

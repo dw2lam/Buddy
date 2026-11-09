@@ -262,8 +262,28 @@ static void test_cache(void)
     assert(!buddy_weather_cache_decode("{\"v\":1,\"lat\":1", &back));    /* cut short */
 }
 
+static void test_geocode(void)
+{
+    char *json = slurp("geocode_waterloo.json");
+    buddy_weather_place_t p[8];
+    int n = buddy_weather_parse_geocode(json, p, 8);
+    assert(n == 5);
+    bool ontario = false;
+    for (int i = 0; i < n; i++) {
+        if (!strcmp(p[i].name, "Waterloo") && strstr(p[i].region, "Ontario, Canada")) {
+            ontario = fabs(p[i].lat - 43.47) < 0.1 && fabs(p[i].lon + 80.52) < 0.1;
+        }
+    }
+    assert(ontario);
+    assert(buddy_weather_parse_geocode(json, p, 2) == 2);              /* max holds */
+    assert(buddy_weather_parse_geocode("{\"generationtime_ms\":0.5}", p, 8) == 0);   /* nothing found */
+    assert(buddy_weather_parse_geocode("not json", p, 8) == 0);
+    free(json);
+}
+
 int main(void)
 {
+    test_geocode();
     test_codes();
     test_sf_celsius();
     test_units();

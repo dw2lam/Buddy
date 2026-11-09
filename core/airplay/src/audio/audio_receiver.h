@@ -89,6 +89,8 @@ esp_err_t audio_receiver_start_stream(uint16_t data_port, uint16_t control_port,
  * Stop receiving audio
  */
 void audio_receiver_stop(void);
+/* Buddy: frees what audio_receiver_init allocated (after stop). */
+void audio_receiver_deinit(void);
 
 /**
  * Get audio statistics
