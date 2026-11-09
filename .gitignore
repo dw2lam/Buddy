@@ -4,3 +4,4 @@ out/
 .DS_Store
 # Fonts generated from files we can't redistribute.
 **/fonts/custom/
+.mapwork/
