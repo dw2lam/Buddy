@@ -4462,10 +4462,10 @@ index 773547f..0575797 100644
  /* Saved networks, most recently joined first. Returns the count. */
  int muse_wifi_saved(muse_wifi_saved_t *out, int max);
 diff --git a/esp32/devices/sdkconfig.muse-waveshare-s3-175 b/esp32/devices/sdkconfig.muse-waveshare-s3-175
-index be9f358..dfe7288 100644
+index be9f358..e7c0f0d 100644
 --- a/esp32/devices/sdkconfig.muse-waveshare-s3-175
 +++ b/esp32/devices/sdkconfig.muse-waveshare-s3-175
-@@ -63,3 +63,29 @@ CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=y
+@@ -63,3 +63,35 @@ CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=y
  # actually slept, and how long each power lock kept the chip awake.
  CONFIG_PM_LIGHT_SLEEP_CALLBACKS=y
  CONFIG_PM_PROFILING=y
@@ -4495,6 +4495,12 @@ index be9f358..dfe7288 100644
 +# seek, every tile's fseek walks the FAT cluster chain from the start.
 +CONFIG_FATFS_USE_FASTSEEK=y
 +CONFIG_FATFS_FAST_SEEK_BUFFER_SIZE=64
++
++# Two-finger gestures (pinch to zoom in Maps): LVGL's recognizer, which needs
++# its float type. The touch driver reads two points
++# (components/waveshare__esp_lcd_touch_cst9217, a local copy).
++CONFIG_LV_USE_FLOAT=y
++CONFIG_LV_USE_GESTURE_RECOGNITION=y
 diff --git a/esp32/main/app.c b/esp32/main/app.c
 index f3f7efb..3c97223 100644
 --- a/esp32/main/app.c

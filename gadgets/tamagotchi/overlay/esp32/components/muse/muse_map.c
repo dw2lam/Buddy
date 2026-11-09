@@ -105,6 +105,7 @@ static struct {
     int dot_x, dot_y;                  /* on screen; dot_x < 0: none */
 } s_d;
 static int s_zoom_dz;                  /* a zoom animating: +1 in, -1 out, 0 none */
+static float s_pinch;                  /* two fingers: how far apart they've moved (1 = as they started), 0 none */
 static int64_t s_zoom_t0;
 #define ZOOM_US 180000
 
@@ -561,7 +562,9 @@ static void on_timer(lv_timer_t *t)
     (void)t;
     if (s_direct) {
         double scale = 1;
-        if (s_zoom_dz) {
+        if (s_pinch > 0) {
+            scale = LV_CLAMP(0.5f, s_pinch, 2.0f);   /* the level in hand, scaled as the fingers go */
+        } else if (s_zoom_dz) {
             /* The old level scaled about the centre, until the new one takes over. */
             float k = (float)(esp_timer_get_time() - s_zoom_t0) / ZOOM_US;
             if (k >= 1) {
@@ -653,6 +656,36 @@ static void on_drag(lv_event_t *e)
     }
 }
 
+#if LV_USE_GESTURE_RECOGNITION
+/* Two fingers: the map scales with them, then lands on the nearest level
+ * (in, out, or back where it was). */
+static void on_pinch(lv_event_t *e)
+{
+    if (lv_event_get_gesture_type(e) != LV_INDEV_GESTURE_PINCH || !muse_board->draw_frame) return;
+    lv_indev_gesture_state_t st = lv_event_get_gesture_state(e, LV_INDEV_GESTURE_PINCH);
+    float scale = lv_event_get_pinch_scale(e);
+    if (st == LV_INDEV_GESTURE_STATE_RECOGNIZED || st == LV_INDEV_GESTURE_STATE_ONGOING) {
+        if (scale > 0) {
+            s_pinch = scale;
+            s_vx = s_vy = 0;
+            s_direct = true;
+        }
+    } else if (st == LV_INDEV_GESTURE_STATE_ENDED || st == LV_INDEV_GESTURE_STATE_CANCELED) {
+        float sc = s_pinch;
+        s_pinch = 0;
+        int dz = sc >= 1.41f ? 1 : sc > 0 && sc <= 0.71f ? -1 : 0;
+        int z = s_z + dz;
+        if (dz && z >= s_zmin && z <= LV_MIN(s_zmax + 1, 17)) {
+            double f = dz > 0 ? 2.0 : 0.5;
+            s_cx *= f;
+            s_cy *= f;
+            s_z = z;
+        }
+        s_follow = false;
+    }
+}
+#endif
+
 static void zoom(int dz)
 {
     int z = s_z + dz;
@@ -734,6 +767,7 @@ void muse_map_build(lv_obj_t *page)
     s_land_sw = sw16(s_land);
     s_direct = s_pressed = false;
     s_zoom_dz = 0;
+    s_pinch = 0;
     bool ok = pick_pack(s_night);
     for (int i = 0; ok && i < SLOTS; i++) {
         slot_t *sl = &s_slot[i];
@@ -766,6 +800,9 @@ void muse_map_build(lv_obj_t *page)
     lv_obj_add_event_cb(s_img, on_drag, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(s_img, on_drag, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(s_img, on_drag, LV_EVENT_LONG_PRESSED, NULL);
+#if LV_USE_GESTURE_RECOGNITION
+    lv_obj_add_event_cb(s_img, on_pinch, LV_EVENT_GESTURE, NULL);
+#endif
     lv_obj_add_event_cb(s_img, on_drag, LV_EVENT_PRESS_LOST, NULL);
     for (int i = 0; i < 3; i++) {
         for (int j = 0; j < 3; j++) {

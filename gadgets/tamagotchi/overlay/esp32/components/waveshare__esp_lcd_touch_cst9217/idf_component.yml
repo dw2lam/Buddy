@@ -1,0 +1,7 @@
+dependencies:
+  esp_lcd_touch:
+    public: true
+    version: ^1.1.0
+  idf: ">=4.4.2"
+description: "Waveshare CST9217 touch driver (Apache-2.0), local copy reading two touch points for pinch (Buddy)"
+version: 2.0.0
