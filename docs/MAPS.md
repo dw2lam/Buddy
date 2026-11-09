@@ -228,7 +228,15 @@ circle never needs more than the 3x3 block.
 - `index.txt` goes away. The centre and default zoom come from the pack header and
   metadata.
 
-## 5. Next: offline walking and driving directions
+## 5. Next: offline driving, walking and biking directions
+
+Biking is a third mode, built the same way: ways a bicycle may use
+(cycleway, path and track unless bicycle=no, residential to primary, service;
+not motorways, trunks or anything tagged bicycle=no), weighted to prefer
+cycleways and bike lanes (cycleway=lane/track, bicycle=designated) and quiet
+streets over arterials. Expect a graph between the car and foot sizes below
+(roughly 60-80 MB packed); A* as for walking. Hills need an elevation source
+(SRTM) sampled onto the edges: later.
 
 Data comes from the same pbf, prepared on the Mac. Graph size, measured on this extract
 (ways with at least one node inside the bbox):
