@@ -14,6 +14,7 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "hap.h"
+#include "mdns.h"
 #include "mdns_airplay.h"
 #include "playback_control.h"
 #include "ptp_clock.h"
@@ -29,6 +30,8 @@ void airplay_settings_set_name(const char *name);
 
 static airplay_config_t s_cfg;
 static bool s_ready, s_running;
+
+static void airplay_stop_parts(void);
 
 void wifi_get_mac_str(char *mac_str, size_t len) {
   uint8_t mac[6];
@@ -59,30 +62,34 @@ static void on_rtsp(rtsp_event_t event, const rtsp_event_data_t *data, void *arg
   }
 }
 
+esp_err_t airplay_prepare(void) { return hap_init(); }
+
 esp_err_t airplay_start(const airplay_config_t *config) {
   if (s_running) return ESP_OK;
   s_cfg = *config;
   airplay_settings_set_name(config->name);
   airplay_output_set_sink(&config->sink);
+  esp_err_t err;
   if (!s_ready) {
-    /* Once: PTP, the pairing keys (NVS, on this task), the receiver, mDNS. */
-    esp_err_t err = ptp_clock_init();
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-      ESP_LOGE(TAG, "PTP clock: %s", esp_err_to_name(err));
-      return err;
-    }
+    /* Once: the keys, the receiver's buffers (PSRAM), the event hook. */
     if ((err = hap_init()) != ESP_OK) return err;
     if ((err = audio_receiver_init()) != ESP_OK) return err;
     if ((err = audio_output_init()) != ESP_OK) return err;
     if ((err = playback_control_init()) != ESP_OK) return err;
-    mdns_airplay_init();
     rtsp_events_register(on_rtsp, NULL);
     s_ready = true;
   }
+  /* Every time: the clock, the announcement, the server and playback. */
+  err = ptp_clock_init();
+  if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+    ESP_LOGE(TAG, "PTP clock: %s", esp_err_to_name(err));
+    return err;
+  }
+  mdns_airplay_init();
   audio_output_start();
-  esp_err_t err = rtsp_server_start();
+  err = rtsp_server_start();
   if (err != ESP_OK) {
-    audio_output_stop();
+    airplay_stop_parts();
     return err;
   }
   playback_control_set_source(PLAYBACK_SOURCE_AIRPLAY);
@@ -91,12 +98,23 @@ esp_err_t airplay_start(const airplay_config_t *config) {
   return ESP_OK;
 }
 
+/* Everything that runs or listens: senders no longer see it, and its tasks,
+ * sockets and mDNS are gone until the next start. */
+static void airplay_stop_parts(void) {
+  rtsp_server_stop();
+  audio_receiver_stop();
+  audio_output_stop();
+  ptp_clock_stop();
+  dacp_clear_session();
+  mdns_free();
+}
+
 void airplay_stop(void) {
   if (!s_running) return;
-  rtsp_server_stop();
-  audio_output_stop();
+  airplay_stop_parts();
   playback_control_set_source(PLAYBACK_SOURCE_NONE);
   s_running = false;
+  ESP_LOGI(TAG, "stopped");
 }
 
 bool airplay_running(void) { return s_running; }

@@ -16,6 +16,7 @@
 
 #include "muse_apps.h"
 #include "muse_weather.h"
+#include "muse_airplay.h"
 #include "muse_face_edit.h"
 
 #include <dirent.h>
@@ -498,10 +499,50 @@ static void on_mus_volume(lv_event_t *e)
     muse_settings_set_volume(lv_slider_get_value(lv_event_get_current_target(e)));
 }
 
+/* AirPlay: off until it's switched on here (it costs RAM and power). */
+static lv_obj_t *s_ap_lbl;
+static uint32_t s_ap_seq = UINT32_MAX;
+
+static void ap_show(void)
+{
+    if (!s_ap_lbl) return;
+    muse_airplay_status_t a;
+    muse_airplay_status(&a);
+    uint32_t seq = a.seq ^ (a.running << 30) ^ ((uint32_t)muse_airplay_wanted() << 31);
+    if (seq == s_ap_seq) return;
+    s_ap_seq = seq;
+    char t[160];
+    if (!muse_airplay_wanted()) {
+        snprintf(t, sizeof(t), "Play from an iPhone or Mac to Buddy's speaker.");
+    } else if (!a.running) {
+        snprintf(t, sizeof(t), "Starting once Wi-Fi is connected.");
+    } else if (a.playing && a.title[0]) {
+        snprintf(t, sizeof(t), "%s\n%s", a.title, a.artist);
+    } else if (a.connected) {
+        snprintf(t, sizeof(t), a.playing ? "Playing from AirPlay" : "Connected");
+    } else {
+        snprintf(t, sizeof(t), "Choose \"Buddy\" in AirPlay on your iPhone or Mac.");
+    }
+    lv_label_set_text(s_ap_lbl, t);
+}
+
+static void on_airplay(lv_event_t *e)
+{
+    muse_airplay_set(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
+    s_ap_seq = UINT32_MAX;
+    ap_show();
+}
+
 static void mus_build(lv_obj_t *page)
 {
     s_page = page;
     lv_obj_t *list = bui_list(page);
+    bui_toggle(list, "AirPlay", muse_airplay_wanted(), on_airplay, NULL);
+    s_ap_lbl = bui_text(list, BUI_FOOTNOTE, bui_theme()->secondary_label, "");
+    lv_obj_set_width(s_ap_lbl, lv_pct(100));
+    lv_obj_set_style_text_align(s_ap_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    s_ap_seq = UINT32_MAX;
+    ap_show();
     if (!card_ready(list)) {
         return;
     }
@@ -520,7 +561,13 @@ static void mus_build(lv_obj_t *page)
     }
 }
 
-static void mus_tick(void) { mus_show(); }
+static void mus_close(void) { s_ap_lbl = NULL; }
+
+static void mus_tick(void)
+{
+    mus_show();
+    ap_show();
+}
 
 /* Keeps a playlist going after its page closes. */
 static void mus_background(void)
@@ -970,7 +1017,7 @@ static void open_appearance(void) { muse_face_edit_open(); }
 static const muse_app_t APPS[] = {
     { .name = "Recorder", .glyph = &bui_glyph_mic, .icon = LV_SYMBOL_AUDIO, .color = 0xff453a, .build = rec_build, .tick = rec_show },
     { .name = "Notes", .glyph = &bui_glyph_notes, .icon = LV_SYMBOL_EDIT, .color = 0xff9f0a, .build = notes_build },
-    { .name = "Music", .glyph = &bui_glyph_music, .icon = LV_SYMBOL_PLAY, .color = 0xff375f, .build = mus_build, .tick = mus_tick },
+    { .name = "Music", .glyph = &bui_glyph_music, .icon = LV_SYMBOL_PLAY, .color = 0xff375f, .build = mus_build, .tick = mus_tick, .close = mus_close },
     { .name = "Maps", .glyph = &bui_glyph_map, .icon = LV_SYMBOL_GPS, .color = 0x30d158, .build = map_build, .tick = map_tick, .close = map_close },
     { .name = "Weather", .glyph = &bui_glyph_weather, .icon = LV_SYMBOL_IMAGE, .color = 0x0a84ff, .build = muse_weather_build, .tick = muse_weather_tick, .close = muse_weather_close },
     { .name = "Compass", .glyph = &bui_glyph_compass, .icon = LV_SYMBOL_UP, .color = 0x0a84ff, .build = cmp_build, .tick = cmp_tick },

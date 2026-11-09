@@ -19,6 +19,7 @@ idf_component_register(
         ${up}/network/socket_utils.c
         audio-resampler/resampler.c
     INCLUDE_DIRS include
+    LDFRAGMENTS linker.lf
     PRIV_INCLUDE_DIRS port ${up} ${up}/audio ${up}/rtsp ${up}/plist ${up}/hap ${up}/network audio-resampler
     PRIV_REQUIRES nvs_flash esp_netif esp_timer esp_http_client mbedtls lwip esp_ringbuf
 )

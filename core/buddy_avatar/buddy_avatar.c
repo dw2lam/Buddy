@@ -3,6 +3,8 @@
 #include <math.h>
 #include <string.h>
 
+#include "esp_heap_caps.h"
+
 #define N 240               /* outline vertices */
 #define MAX_X 16            /* crossings per row: tufts add them */
 #define FUR 64              /* fur texture, a power of two */
@@ -162,8 +164,12 @@ static void hop(buddy_avatar_t *a, float len, float height);
 /* Soft streaks, combed down: the pile a light would catch. */
 static void build_fur(buddy_avatar_t *a)
 {
-    static int16_t acc[FUR][FUR];
-    memset(acc, 0, sizeof(acc));
+    /* Only while the texture is made: in PSRAM, not 8 KB of internal RAM for good. */
+    int16_t (*acc)[FUR] = heap_caps_calloc(FUR * FUR, sizeof(int16_t), MALLOC_CAP_SPIRAM);
+    if (!acc) {
+        memset(a->fur, 128, sizeof(a->fur));
+        return;
+    }
     for (int i = 0; i < 1400; i++) {
         int x = (int)(rnd(a) * FUR), y = (int)(rnd(a) * FUR), len = 4 + (int)(rnd(a) * 8);
         int lean = rnd(a) < 0.5f ? -1 : 1, v = rnd(a) < 0.5f ? -30 : 30;
@@ -177,6 +183,7 @@ static void build_fur(buddy_avatar_t *a)
             a->fur[y][x] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
         }
     }
+    heap_caps_free(acc);
 }
 
 void buddy_avatar_set_type(buddy_avatar_t *a, int type)

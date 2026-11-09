@@ -1,0 +1,9 @@
+# Buddy: the receiver's zeroed statics in PSRAM. None is touched
+# from an interrupt or with the cache off.
+[mapping:airplay_extram]
+archive: libairplay.a
+entries:
+    * (extram_bss)
+
+# Not mDNS: it keeps its task's TCB in .bss, and IDF v6 asserts on a TCB in
+# PSRAM (xPortCheckValidTCBMem).

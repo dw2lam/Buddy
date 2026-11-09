@@ -41,7 +41,12 @@ typedef struct {
   void (*on_event)(airplay_event_t event, const airplay_track_t *track);
 } airplay_config_t;
 
-/* Once Wi-Fi is up (and mDNS may already be running). */
+/* On a task whose stack is in internal RAM: loads or makes the pairing keys
+ * (an NVS write the first time). Then airplay_start can run anywhere. */
+esp_err_t airplay_prepare(void);
+/* Once Wi-Fi is up, on a task with an internal-RAM stack the first time:
+ * that makes the pairing keys, an NVS write. airplay_stop undoes it all
+ * but the keys and buffers. */
 esp_err_t airplay_start(const airplay_config_t *config);
 void airplay_stop(void);
 bool airplay_running(void);

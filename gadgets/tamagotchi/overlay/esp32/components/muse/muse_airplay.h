@@ -11,7 +11,11 @@ typedef struct {
     uint32_t seq;   /* changes with every event */
 } muse_airplay_status_t;
 
-void muse_airplay_start(void);   /* once; it waits for Wi-Fi itself */
+void muse_airplay_start(void);   /* at boot: on again if it was left on */
+/* The switch (saved): on, "Buddy" shows in AirPlay lists once Wi-Fi is up;
+ * off, the receiver stops and frees what it can. */
+void muse_airplay_set(bool on);
+bool muse_airplay_wanted(void);
 void muse_airplay_status(muse_airplay_status_t *out);
 void muse_airplay_play_pause(void);
 void muse_airplay_next(void);

@@ -16,6 +16,8 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
+#include "esp_heap_caps.h"
 #include "muse_audio.h"
 #include "muse_media.h"
 #include "muse_pixel_buddy.h"
@@ -87,31 +89,65 @@ static void on_event(airplay_event_t ev, const airplay_track_t *t)
     portEXIT_CRITICAL(&s_mux);
 }
 
-/* Waits for Wi-Fi, then starts the receiver. Its stack is internal: starting
- * writes the pairing keys to NVS the first time. */
-static void start_task(void *arg)
+/* Starts and stops the receiver as wanted, once Wi-Fi is up, then goes:
+ * with AirPlay off nothing of it is left running. Its stack is in PSRAM;
+ * the one flash write (the keys) happened on the caller's task. */
+static volatile bool s_want;
+static TaskHandle_t s_worker;
+
+static void worker(void *arg)
 {
     (void)arg;
-    while (!muse_wifi_connected()) {
-        vTaskDelay(pdMS_TO_TICKS(2000));
-    }
     airplay_config_t cfg = {
         .name = "Buddy",
         .sink = { .begin = sink_begin, .write = sink_write, .end = sink_end },
         .on_event = on_event,
     };
-    esp_err_t err = airplay_start(&cfg);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "receiver didn't start: %s", esp_err_to_name(err));
+    for (;;) {
+        if (s_want && !airplay_running() && muse_wifi_connected()) {
+            esp_err_t err = airplay_start(&cfg);
+            if (err != ESP_OK) ESP_LOGE(TAG, "receiver didn't start: %s", esp_err_to_name(err));
+        } else if (!s_want && airplay_running()) {
+            airplay_stop();
+            portENTER_CRITICAL(&s_mux);
+            memset(&s_st, 0, sizeof(s_st));
+            portEXIT_CRITICAL(&s_mux);
+        }
+        if (!s_want && !airplay_running()) break;
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2000));
     }
-    vTaskDelete(NULL);
+    s_worker = NULL;
+    vTaskDeleteWithCaps(NULL);
+}
+
+static void want(bool on)
+{
+    s_want = on;
+    if (on && airplay_prepare() != ESP_OK) {
+        ESP_LOGW(TAG, "no pairing keys: AirPlay stays off");
+        s_want = false;
+        return;
+    }
+    if (s_worker) {
+        xTaskNotifyGive(s_worker);
+    } else if (on) {
+        xTaskCreatePinnedToCoreWithCaps(worker, "airplay_go", 6144, NULL, 3, &s_worker, 0,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
 }
 
 void muse_airplay_start(void)
 {
-    xTaskCreatePinnedToCore(start_task, "airplay_go", 6144, NULL, 3, NULL, 0);
+    if (muse_settings_airplay()) want(true);
 }
 
+void muse_airplay_set(bool on)
+{
+    muse_settings_set_airplay(on);
+    want(on);
+}
+
+bool muse_airplay_wanted(void) { return s_want; }
 void muse_airplay_status(muse_airplay_status_t *out)
 {
     portENTER_CRITICAL(&s_mux);
