@@ -47,7 +47,7 @@ index fbd0e26..ae88a41 100644
  static const uint8_t BAYER4[4][4] = {
      { 0, 8, 2, 10 },
 diff --git a/esp32/components/muse/CMakeLists.txt b/esp32/components/muse/CMakeLists.txt
-index 5c89865..9e1d13a 100644
+index 5c89865..e5e3489 100644
 --- a/esp32/components/muse/CMakeLists.txt
 +++ b/esp32/components/muse/CMakeLists.txt
 @@ -44,7 +44,7 @@ if(CONFIG_MUSE_ENABLED)
@@ -55,7 +55,7 @@ index 5c89865..9e1d13a 100644
          list(APPEND embed "eink/fonts/montserrat.ttf" "eink/fonts/symbols.ttf" "eink/fonts/unscii.ttf")
      else()
 -        list(APPEND srcs "muse_ui.c" "muse_menu.c" "muse_settings_ui.c" "muse_keypad.c" "muse_lv_mem.c")
-+        list(APPEND srcs "muse_pixel_buddy.c" "muse_media.c" "muse_buttons.c" "muse_drawer.c" "muse_face_edit.c" "muse_airplay.c" "muse_weather.c" "muse_apps.c" "muse_ui.c" "muse_menu.c" "muse_settings_ui.c" "muse_keypad.c" "muse_qwerty.c" "muse_quick.c" "muse_reply.c" "muse_map.c" "muse_boot.c" "muse_clock.c" "muse_lv_mem.c")
++        list(APPEND srcs "muse_pixel_buddy.c" "muse_media.c" "muse_buttons.c" "muse_drawer.c" "muse_face_edit.c" "muse_airplay.c" "muse_weather.c" "muse_apps.c" "muse_ui.c" "muse_menu.c" "muse_settings_ui.c" "muse_keypad.c" "muse_qwerty.c" "muse_quick.c" "muse_reply.c" "muse_map.c" "muse_boot.c" "muse_sdrecv.c" "muse_clock.c" "muse_lv_mem.c")
      endif()
      if(CONFIG_MUSE_HATCH)
          list(APPEND srcs "muse_chat.c" "muse_account_api.c" "muse_chat_session.cpp")
@@ -715,7 +715,7 @@ index 256b5b2..6b7cdb9 100644
  {
      post(CMD_TEXT_CANCEL, 0);
 diff --git a/esp32/components/muse/muse_input.c b/esp32/components/muse/muse_input.c
-index 7c579bb..b70a733 100644
+index 7c579bb..6f19a3d 100644
 --- a/esp32/components/muse/muse_input.c
 +++ b/esp32/components/muse/muse_input.c
 @@ -15,15 +15,27 @@
@@ -746,7 +746,15 @@ index 7c579bb..b70a733 100644
  #include "esp_log.h"
  #include "freertos/task.h"
  #include "sdkconfig.h"
-@@ -448,6 +460,31 @@ static void check_sleep(void)
+@@ -41,6 +53,7 @@
+ #include "muse_mem.h"
+ #include "muse_menu.h"
+ #include "muse_settings.h"
++#include "muse_sdrecv.h"
+ #if !CONFIG_MUSE_UI_FREEINK
+ #include "muse_settings_ui.h"   /* LVGL only; e-paper builds use FreeInk */
+ #endif
+@@ -448,6 +461,31 @@ static void check_sleep(void)
      }
  }
  
@@ -778,7 +786,7 @@ index 7c579bb..b70a733 100644
  static void set_cpu_low(bool low)
  {
  #if CONFIG_PM_ENABLE
-@@ -710,6 +747,7 @@ static void input_task(void *arg)
+@@ -710,6 +748,7 @@ static void input_task(void *arg)
          }
  
          TickType_t now = xTaskGetTickCount();
@@ -786,7 +794,7 @@ index 7c579bb..b70a733 100644
          if (now - checked >= pdMS_TO_TICKS(SLEEP_CHECK_MS)) {
              checked = now;
              check_sleep();
-@@ -843,6 +881,17 @@ static void set_face(const char *name)
+@@ -843,6 +882,17 @@ static void set_face(const char *name)
   * Console-only commands; false for setup commands. Their buffers are taken
   * per command: without PSRAM, static ones would hold internal RAM for good.
   */
@@ -804,7 +812,7 @@ index 7c579bb..b70a733 100644
  static bool console_command(char *line, bool whole)
  {
      if (whole && s_console_hook && s_console_hook(line)) {
-@@ -880,6 +929,285 @@ static bool console_command(char *line, bool whole)
+@@ -880,6 +930,301 @@ static bool console_command(char *line, bool whole)
          return true;
      }
  #endif
@@ -884,6 +892,22 @@ index 7c579bb..b70a733 100644
 +    }
 +    if (!strncmp(line, "btn=", 4)) {
 +        muse_buttons_press(line + 4);
++        return true;
++    }
++    if (!strncmp(line, "sd.serve=", 9)) {
++        /* Files over Wi-Fi (scripts/sd_send.py), with a code that's only shown here. */
++        if (line[9] == '0') {
++            muse_sdrecv_stop();
++            printf("@serve off\n");
++        } else {
++            uint16_t port;
++            char token[9];
++            muse_wifi_status_t w;
++            muse_wifi_status(&w);
++            if (muse_sdrecv_start(&port, token)) printf("@serve %s %u %s\n", w.ip, port, token);
++            else printf("@serve failed (Wi-Fi?)\n");
++        }
++        fflush(stdout);
 +        return true;
 +    }
 +    if (!strcmp(line, "mem")) {
@@ -1090,7 +1114,7 @@ index 7c579bb..b70a733 100644
      if (!strcmp(line, "status")) {
          size_t cap = 1024;   /* long SSID, host and VM names escaped: past 512 */
          char *json = heap_caps_malloc(cap, MUSE_BIG_CAPS);
-@@ -922,6 +1250,14 @@ static bool console_command(char *line, bool whole)
+@@ -922,6 +1267,14 @@ static bool console_command(char *line, bool whole)
          muse_ui_bench_demo(!strcmp(line, "ui.demo=1"));
          return true;
      }

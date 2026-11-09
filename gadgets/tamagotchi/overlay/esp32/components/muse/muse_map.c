@@ -26,9 +26,11 @@
 #include "buddy_weather.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "muse_board.h"
 #include "muse_clock.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
 
@@ -82,6 +84,26 @@ static double s_cx, s_cy;     /* the view's centre, in pixels at zoom s_z */
 static int s_z = 14, s_w, s_h;
 static float s_vx, s_vy;      /* a fling, px a frame */
 static bool s_follow = true, s_night;
+
+/*
+ * Moving (a drag, a fling, a zoom): frames go straight to the panel
+ * (muse_board->draw_frame), each tile row copied once into the transfer
+ * buffers, about 60 a second, where LVGL's own frame is ~25. The buttons step
+ * aside meanwhile, as a watch's do; LVGL draws the page again once it stops.
+ */
+static bool s_pressed, s_direct;
+static uint16_t s_land_sw;            /* the land colour in the panel's byte order */
+#define GRID 5                         /* tiles round the centre, for a zoom out */
+static struct {
+    double cx, cy;                     /* the centre, at this level */
+    double scale;                      /* screen px per level px: 1 when panning */
+    int tx0, ty0;                      /* the grid's first tile */
+    const uint16_t *t[GRID][GRID];
+    int dot_x, dot_y;                  /* on screen; dot_x < 0: none */
+} s_d;
+static int s_zoom_dz;                  /* a zoom animating: +1 in, -1 out, 0 none */
+static int64_t s_zoom_t0;
+#define ZOOM_US 180000
 
 static uint16_t rgb565(uint32_t c)
 {
@@ -379,6 +401,97 @@ static void compose(void)
     }
 }
 
+static inline uint16_t sw16(uint16_t v) { return (uint16_t)(v << 8 | v >> 8); }
+
+/* Rows of the direct frame, sampled from the grid (scaled during a zoom). */
+static void fill_direct(uint8_t *dst, int stride, int row, int rows, void *arg)
+{
+    (void)arg;
+    double inv = 1.0 / s_d.scale;
+    int32_t step = (int32_t)(inv * 65536);
+    for (int i = 0; i < rows; i++) {
+        uint16_t *out = (uint16_t *)(dst + i * stride);
+        int y = row + i, r = s_w / 2, dy = y - s_h / 2, d2 = r * r - dy * dy;
+        int half = d2 > 0 ? (int)sqrtf((float)d2) + 2 : 0;
+        int c0 = LV_MAX(0, s_w / 2 - half), c1 = LV_MIN(s_w, s_w / 2 + half);
+        memset(out, 0, (size_t)c0 * 2);
+        memset(out + c1, 0, (size_t)(s_w - c1) * 2);
+        double wy = s_d.cy + (y - s_h / 2) * inv;
+        int ly = (int)floor(wy), gy = (ly >> 8) - s_d.ty0, ty_in = ly & 255;
+        /* x in 16.16 level px from the grid's left edge */
+        int64_t fx = (int64_t)((s_d.cx + (c0 - s_w / 2) * inv - s_d.tx0 * TILE) * 65536);
+        for (int x = c0; x < c1;) {
+            int lx = (int)(fx >> 16), gx = lx >> 8, tx_in = lx & 255;
+            const uint16_t *t = gy >= 0 && gy < GRID && gx >= 0 && gx < GRID ? s_d.t[gy][gx] : NULL;
+            if (step == 65536) {
+                /* Panning: whole runs, straight out of the tile. */
+                int n = LV_MIN(TILE - tx_in, c1 - x);
+                if (t) {
+                    const uint16_t *src = t + ty_in * TILE + tx_in;
+                    for (int k = 0; k < n; k++) out[x + k] = sw16(src[k]);
+                } else {
+                    for (int k = 0; k < n; k++) out[x + k] = s_land_sw;
+                }
+                x += n;
+                fx += (int64_t)n << 16;
+            } else {
+                out[x++] = t ? sw16(t[ty_in * TILE + tx_in]) : s_land_sw;
+                fx += step;
+            }
+        }
+        /* The location dot: white ring, blue inside. */
+        if (s_d.dot_x >= 0 && abs(y - s_d.dot_y) <= 11) {
+            int ddy = y - s_d.dot_y;
+            for (int x = LV_MAX(c0, s_d.dot_x - 11); x <= LV_MIN(c1 - 1, s_d.dot_x + 11); x++) {
+                int ddx = x - s_d.dot_x, q = ddx * ddx + ddy * ddy;
+                if (q <= 121) out[x] = q <= 49 ? sw16(rgb565(0x0a84ff)) : 0xffff;
+            }
+        }
+    }
+}
+
+/* The grid of decoded tiles round (cx, cy) at the current level, kept from
+ * eviction while drawn; missing ones are asked for. */
+static void plan_direct(double cx, double cy, double scale)
+{
+    s_frame++;
+    s_d.cx = cx;
+    s_d.cy = cy;
+    s_d.scale = scale;
+    int ctx = (int)floor(cx) >> 8, cty = (int)floor(cy) >> 8;
+    s_d.tx0 = ctx - GRID / 2;
+    s_d.ty0 = cty - GRID / 2;
+    int reach = scale >= 1 ? 1 : 2;   /* a 3x3 is enough unless zooming out */
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_nwant = 0;
+    for (int gy = 0; gy < GRID; gy++) {
+        for (int gx = 0; gx < GRID; gx++) {
+            s_d.t[gy][gx] = NULL;
+            int tx = s_d.tx0 + gx, ty = s_d.ty0 + gy;
+            if (abs(gx - GRID / 2) > reach || abs(gy - GRID / 2) > reach || tx < 0 || ty < 0) continue;
+            slot_t *sl = lookup(s_z, (uint32_t)tx, (uint32_t)ty);
+            if (sl && sl->state == 2) {
+                sl->used = s_frame;
+                s_d.t[gy][gx] = sl->px;
+            } else if (!sl && s_nwant < WANT_MAX && scale >= 1) {
+                s_want[s_nwant++] = (want_t){ s_z, (uint32_t)tx, (uint32_t)ty };
+            }
+        }
+    }
+    xSemaphoreGive(s_lock);
+    if (s_nwant && s_loader) xTaskNotifyGive(s_loader);
+    s_d.dot_x = -1;
+    buddy_gps_status_t g;
+    buddy_gps_status(&g);
+    if (g.fix.valid && g.fix_age_ms < 5000) {
+        double x, y;
+        geo_to_px(g.fix.lat, g.fix.lon, s_z, &x, &y);
+        s_d.dot_x = (int)((x - cx) * scale) + s_w / 2;
+        s_d.dot_y = (int)((y - cy) * scale) + s_h / 2;
+        if (s_d.dot_x < 0 || s_d.dot_x >= s_w) s_d.dot_x = -1;
+    }
+}
+
 static void place_dot(void)
 {
     buddy_gps_status_t g;
@@ -398,16 +511,69 @@ static void place_dot(void)
     lv_obj_align(s_dot, LV_ALIGN_CENTER, (int)(x - s_cx), (int)(y - s_cy));
 }
 
+static void leave_direct(void)
+{
+    s_direct = false;
+    s_dirty = false;
+    compose();
+    place_dot();
+    lv_obj_invalidate(lv_screen_active());   /* LVGL's turn again: the buttons come back */
+}
+
 static void on_timer(lv_timer_t *t)
 {
     (void)t;
-    if (fabsf(s_vx) > 0.4f || fabsf(s_vy) > 0.4f) {
+    if (s_direct) {
+        double scale = 1;
+        if (s_zoom_dz) {
+            /* The old level scaled about the centre, until the new one takes over. */
+            float k = (float)(esp_timer_get_time() - s_zoom_t0) / ZOOM_US;
+            if (k >= 1) {
+                double f = s_zoom_dz > 0 ? 2.0 : 0.5;
+                s_cx *= f;
+                s_cy *= f;
+                s_z += s_zoom_dz;
+                s_zoom_dz = 0;
+            } else {
+                k = 1 - (1 - k) * (1 - k);   /* ease out */
+                scale = s_zoom_dz > 0 ? 1 + k : 1 - 0.5 * k;
+            }
+        } else if (!s_pressed) {
+            if (fabsf(s_vx) > 0.4f || fabsf(s_vy) > 0.4f) {
+                s_cx -= s_vx;
+                s_cy -= s_vy;
+                s_vx *= 0.92f;
+                s_vy *= 0.92f;
+            } else {
+                s_vx = s_vy = 0;
+                plan_direct(s_cx, s_cy, 1);
+                bool all = true;   /* a last frame once every tile is in, then LVGL */
+                for (int gy = 1; gy <= 3; gy++) for (int gx = 1; gx <= 3; gx++) all &= s_d.t[gy][gx] != NULL;
+                if (all) {
+                    leave_direct();
+                    return;
+                }
+            }
+        }
+        plan_direct(s_cx, s_cy, scale);
+        muse_board->draw_frame(0, 0, s_w, s_h, 8, fill_direct, NULL);
+        static int frames;
+        static int64_t since;
+        int64_t now = esp_timer_get_time();
+        if (!since || now - since > 2000000) since = now, frames = 0;
+        if (++frames == 60) {
+            ESP_LOGI(TAG, "moving at %.0f fps", 60e6 / (double)(now - since));
+            since = 0;
+        }
+        return;
+    }
+    if (!s_pressed && (fabsf(s_vx) > 0.4f || fabsf(s_vy) > 0.4f)) {
         s_cx -= s_vx;
         s_cy -= s_vy;
         s_vx *= 0.9f;
         s_vy *= 0.9f;
         s_dirty = true;
-    } else {
+    } else if (!s_pressed) {
         s_vx = s_vy = 0;
     }
     if (s_dirty) {
@@ -423,6 +589,7 @@ static void on_drag(lv_event_t *e)
     lv_point_t v;
     lv_indev_get_vect(lv_indev_active(), &v);
     if (c == LV_EVENT_PRESSED) {
+        s_pressed = true;
         s_vx = s_vy = 0;
     } else if (c == LV_EVENT_PRESSING) {
         if (v.x || v.y) {
@@ -432,14 +599,24 @@ static void on_drag(lv_event_t *e)
             s_vy = s_vy * 0.5f + v.y * 0.5f;
             s_follow = false;
             s_dirty = true;
+            if (muse_board->draw_frame && !s_zoom_dz) s_direct = true;
         }
+    } else if (c == LV_EVENT_RELEASED || c == LV_EVENT_PRESS_LOST) {
+        s_pressed = false;
     }
 }
 
 static void zoom(int dz)
 {
     int z = s_z + dz;
-    if (z < s_zmin || z > LV_MIN(s_zmax + 1, 17)) return;
+    if (z < s_zmin || z > LV_MIN(s_zmax + 1, 17) || s_zoom_dz) return;
+    if (muse_board->draw_frame) {
+        s_zoom_dz = dz;   /* on_timer animates it, then lands on the new level */
+        s_zoom_t0 = esp_timer_get_time();
+        s_vx = s_vy = 0;
+        s_direct = true;
+        return;
+    }
     double f = dz > 0 ? 2.0 : 0.5;
     s_cx *= f;
     s_cy *= f;
@@ -471,6 +648,9 @@ void muse_map_build(lv_obj_t *page)
     s_h = lv_obj_get_height(lv_screen_active());
     s_night = is_night();
     s_land = rgb565(s_night ? 0x1c2028 : 0xf2efe9);
+    s_land_sw = sw16(s_land);
+    s_direct = s_pressed = false;
+    s_zoom_dz = 0;
     bool ok = pick_pack(s_night);
     for (int i = 0; ok && i < SLOTS; i++) {
         slot_t *sl = &s_slot[i];
@@ -501,6 +681,8 @@ void muse_map_build(lv_obj_t *page)
     lv_obj_remove_flag(s_img, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE | LV_OBJ_FLAG_SCROLL_CHAIN);
     lv_obj_add_event_cb(s_img, on_drag, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(s_img, on_drag, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(s_img, on_drag, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(s_img, on_drag, LV_EVENT_PRESS_LOST, NULL);
     for (int i = 0; i < 3; i++) {
         for (int j = 0; j < 3; j++) {
             lv_obj_t *im = s_tile[i][j] = lv_image_create(s_img);
@@ -562,7 +744,7 @@ void muse_map_build(lv_obj_t *page)
 
 void muse_map_tick(void)
 {
-    if (s_img) place_dot();
+    if (s_img && !s_direct) place_dot();
 }
 
 void muse_map_close(void)
