@@ -1,0 +1,4 @@
+dependencies:
+  # The same cJSON the firmware already pulls in; private, as the header
+  # doesn't expose it.
+  espressif/cjson: "~1.7"

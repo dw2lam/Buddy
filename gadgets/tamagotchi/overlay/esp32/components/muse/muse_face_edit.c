@@ -166,11 +166,11 @@ static const category_t CATS[] = {
 
 /* ---- the overlay ---- */
 
-#define RIB_Y 44              /* the category names along the top */
+#define RIB_Y 36              /* the category names along the top */
 #define RIB_GAP 150           /* from one name to the next */
-#define DOTS_Y 74
-#define WHEEL_Y 374           /* the middle of the choice wheel */
-#define ROW 28                /* from one choice to the next */
+#define DOTS_Y 64
+#define WHEEL_Y 320           /* the middle of the choice wheel */
+#define ROW 30                /* from one choice to the next */
 #define WHEEL_ROWS 5          /* two each side, so one slides in as it turns */
 #define AV_TRAVEL 120         /* how far the avatar slides for a change */
 #define PANE_TRAVEL 90        /* how far the wheel slides for a new category */
@@ -222,8 +222,12 @@ static void style_text(void)
         lv_obj_set_style_text_font(s_rows[k].label, bui_font(BUI_HEADLINE), 0);
         lv_obj_set_style_text_color(s_rows[k].label, lv_color_hex(t->label), 0);
     }
+    /* Done: a filled pill in the accent, its label dark or light to suit. */
+    uint32_t acc = bui_accent();
+    int luma = ((acc >> 16 & 0xff) * 3 + (acc >> 8 & 0xff) * 6 + (acc & 0xff)) / 10;
+    lv_obj_set_style_bg_color(s_done, lv_color_hex(acc), 0);
     lv_obj_set_style_text_font(lv_obj_get_child(s_done, 0), bui_font(BUI_HEADLINE), 0);
-    lv_obj_set_style_text_color(lv_obj_get_child(s_done, 0), lv_color_hex(bui_accent()), 0);
+    lv_obj_set_style_text_color(lv_obj_get_child(s_done, 0), lv_color_hex(luma > 150 ? 0x000000 : 0xffffff), 0);
     lv_obj_set_style_border_color(s_outline, lv_color_hex(bui_accent()), 0);
     lv_obj_set_style_arc_color(s_crown, lv_color_hex(t->label), LV_PART_INDICATOR);
 }
@@ -634,9 +638,12 @@ void muse_face_edit_open(void)
 
     s_done = lv_button_create(s_root);
     lv_obj_remove_style_all(s_done);
-    lv_obj_set_size(s_done, 110, 36);
-    lv_obj_align(s_done, LV_ALIGN_BOTTOM_MID, 0, -12);
-    lv_obj_set_style_opa(s_done, LV_OPA_60, LV_STATE_PRESSED);
+    lv_obj_set_size(s_done, 136, 44);
+    lv_obj_align(s_done, LV_ALIGN_BOTTOM_MID, 0, -36);
+    lv_obj_set_style_radius(s_done, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(s_done, LV_OPA_COVER, 0);
+    lv_obj_set_style_opa(s_done, LV_OPA_70, LV_STATE_PRESSED);
+    lv_obj_set_ext_click_area(s_done, 10);
     lv_obj_t *dl = lv_label_create(s_done);
     lv_label_set_text(dl, "Done");
     lv_obj_center(dl);

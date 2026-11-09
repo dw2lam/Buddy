@@ -69,6 +69,20 @@ for name, key, files in FAMILIES:
         syms.append('&' + sym)
         decl.append(f'extern const lv_font_t {sym};')
     rows.append('    { "%s", { %s } },' % (name, ', '.join(syms)))
+# Big numerals for a reading at a glance (the weather's temperature): SF Pro
+# Display Light, digits and a few marks only.
+NUMERALS = ('/Library/Fonts/SF-Pro-Display-Light.otf', 92, '0x20,0x25,0x2B,0x2D,0x2E,0x30-0x39,0x3A,0xB0,0x2212')
+extra = ''
+if os.path.exists(NUMERALS[0]):
+    sym = 'buddy_font_numerals'
+    out = os.path.join(OUT, sym + '.c')
+    stamp = out + '.v'
+    if not os.path.exists(out) or not os.path.exists(stamp) or open(stamp).read() != str(VERSION):
+        subprocess.run(['npx', '-y', 'lv_font_conv@1.5.3', '--font', NUMERALS[0], '-r', NUMERALS[2], '--size', str(NUMERALS[1]),
+                        '--bpp', '4', '--format', 'lvgl', '--no-compress', '--lv-font-name', sym, '-o', out], check=True)
+        open(stamp, 'w').write(str(VERSION))
+    decl.append(f'extern const lv_font_t {sym};')
+    extra = f'#define BUDDY_FONT_NUMERALS (&{sym})\n'
 with open(os.path.join(OUT, 'buddy_fonts_custom.h'), 'w') as f:
-    f.write('#pragma once\n' + '\n'.join(decl) + '\n#define BUDDY_FONTS_CUSTOM \\\n' + ' \\\n'.join(rows) + '\n')
+    f.write('#pragma once\n' + '\n'.join(decl) + '\n#define BUDDY_FONTS_CUSTOM \\\n' + ' \\\n'.join(rows) + '\n' + extra)
 print(len(rows), 'families,', sum(os.path.getsize(os.path.join(OUT, x)) for x in os.listdir(OUT) if x.endswith('.c')) // 1024, 'KB source')

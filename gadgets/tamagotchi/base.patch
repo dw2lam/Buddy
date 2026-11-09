@@ -22,7 +22,7 @@ index 41e1a70..1d13e78 100644
  project(muse-gadget)
  include("${CMAKE_CURRENT_LIST_DIR}/cmake/validate_config.cmake")
 diff --git a/esp32/components/muse/CMakeLists.txt b/esp32/components/muse/CMakeLists.txt
-index 5c89865..72ca6e7 100644
+index 5c89865..9dfd0ba 100644
 --- a/esp32/components/muse/CMakeLists.txt
 +++ b/esp32/components/muse/CMakeLists.txt
 @@ -44,7 +44,7 @@ if(CONFIG_MUSE_ENABLED)
@@ -30,7 +30,7 @@ index 5c89865..72ca6e7 100644
          list(APPEND embed "eink/fonts/montserrat.ttf" "eink/fonts/symbols.ttf" "eink/fonts/unscii.ttf")
      else()
 -        list(APPEND srcs "muse_ui.c" "muse_menu.c" "muse_settings_ui.c" "muse_keypad.c" "muse_lv_mem.c")
-+        list(APPEND srcs "muse_pixel_buddy.c" "muse_media.c" "muse_buttons.c" "muse_drawer.c" "muse_face_edit.c" "muse_apps.c" "muse_ui.c" "muse_menu.c" "muse_settings_ui.c" "muse_keypad.c" "muse_lv_mem.c")
++        list(APPEND srcs "muse_pixel_buddy.c" "muse_media.c" "muse_buttons.c" "muse_drawer.c" "muse_face_edit.c" "muse_airplay.c" "muse_weather.c" "muse_apps.c" "muse_ui.c" "muse_menu.c" "muse_settings_ui.c" "muse_keypad.c" "muse_lv_mem.c")
      endif()
      if(CONFIG_MUSE_HATCH)
          list(APPEND srcs "muse_chat.c" "muse_account_api.c" "muse_chat_session.cpp")
@@ -52,7 +52,7 @@ index 5c89865..72ca6e7 100644
 -    fatfs esp_driver_sdspi sdmmc)
 +    fatfs esp_driver_sdspi sdmmc
 +    # Buddy core (core/ in the Buddy repo).
-+    buddy_sd buddy_power buddy_gps buddy_board buddy_ui buddy_avatar buddy_imu)
++    buddy_sd buddy_power buddy_gps buddy_board buddy_ui buddy_avatar buddy_imu airplay buddy_weather)
  list(APPEND muse_priv_requires camera)
  # The P4 camera's JPEG encoder; Kconfig is not loaded yet when requirements expand.
  if(IDF_TARGET STREQUAL "esp32p4")
@@ -128,7 +128,7 @@ index d8102ef..19cbc5e 100644
  /*
   * Draws the rectangle (x1, y1)-(x2, y2) (end exclusive) without LVGL, in
 diff --git a/esp32/components/muse/muse_app.c b/esp32/components/muse/muse_app.c
-index d27f69e..d6f427c 100644
+index d27f69e..8940fdd 100644
 --- a/esp32/components/muse/muse_app.c
 +++ b/esp32/components/muse/muse_app.c
 @@ -29,6 +29,7 @@
@@ -139,7 +139,7 @@ index d27f69e..d6f427c 100644
  #include "muse_ui.h"
  #include "muse_voice.h"
  #include "muse_wifi.h"
-@@ -39,8 +40,23 @@
+@@ -39,8 +40,25 @@
  #include "muse_review.h"
  #endif
  
@@ -147,6 +147,8 @@ index d27f69e..d6f427c 100644
 +#include "buddy_board/waveshare_s3_amoled_175.h"
 +#include "buddy_gps.h"
 +#include "buddy_imu.h"
++#include "muse_airplay.h"
++#include "muse_weather.h"
 +#include "bsp/esp-bsp.h"
 +#include "buddy_sd.h"
 +#include "muse_apps.h"
@@ -163,7 +165,7 @@ index d27f69e..d6f427c 100644
  /* Applies saved settings to hardware; runs in whichever task changed them. */
  static void on_setting(muse_setting_t what)
  {
-@@ -74,6 +90,8 @@ void muse_app_run(const muse_board_t *board)
+@@ -74,6 +92,8 @@ void muse_app_run(const muse_board_t *board)
      ESP_ERROR_CHECK(board->init());
      ESP_ERROR_CHECK(muse_settings_init());
      muse_settings_set_listener(on_setting);
@@ -172,7 +174,7 @@ index d27f69e..d6f427c 100644
      muse_state_init();
  #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
      ESP_ERROR_CHECK(muse_review_init());
-@@ -107,6 +125,26 @@ void muse_app_run(const muse_board_t *board)
+@@ -107,6 +127,28 @@ void muse_app_run(const muse_board_t *board)
          muse_state_set_caption("%s", "");   /* the button icons say how to talk */
      }
  
@@ -191,6 +193,8 @@ index d27f69e..d6f427c 100644
 +    buddy_imu_start(&(buddy_imu_config_t){
 +        .bus = bsp_i2c_get_handle(), .paused = imu_idle, .on_move = muse_input_moved, .stack_in_psram = true,
 +    });
++    muse_airplay_start();
++    muse_weather_start();   /* once Wi-Fi is up, "Buddy" in the AirPlay list */
 +    muse_buttons_start();
 +    board->display_lock(-1);
 +    muse_apps_start();
@@ -199,6 +203,103 @@ index d27f69e..d6f427c 100644
      muse_hatch_start();
      /* Home Link owns the radios; these just hand it the saved settings. */
      muse_wifi_apply();
+diff --git a/esp32/components/muse/muse_audio.c b/esp32/components/muse/muse_audio.c
+index f165722..346572e 100644
+--- a/esp32/components/muse/muse_audio.c
++++ b/esp32/components/muse/muse_audio.c
+@@ -41,6 +41,7 @@ static const char *TAG = "muse_audio";
+ static esp_codec_dev_handle_t s_spk;
+ static esp_codec_dev_handle_t s_mic;
+ static bool s_open;
++static int s_rate = MUSE_AUDIO_RATE;   /* what the codecs are open at: 16 kHz but for music */
+ /* Opening, closing and the volume and gain setters, which other tasks call:
+  * with a board-switched codec supply, none may reach a codec mid-switch. */
+ static SemaphoreHandle_t s_lock;
+@@ -106,7 +107,7 @@ static void apply_mic_gain(int db)
+ static esp_err_t open_codecs(void)
+ {
+     esp_codec_dev_sample_info_t fs = {
+-        .sample_rate = MUSE_AUDIO_RATE,
++        .sample_rate = (uint32_t)s_rate,
+         .channel = CHANNELS,
+         .bits_per_sample = 16,
+     };
+@@ -443,6 +444,57 @@ esp_err_t muse_audio_write(const int16_t *mono, size_t frames)
+     return ESP_OK;
+ }
+ 
++esp_err_t muse_audio_set_rate(int rate)
++{
++    if (rate <= 0) rate = MUSE_AUDIO_RATE;
++    lock();
++    esp_err_t err = ESP_OK;
++    if (rate != s_rate) {
++        s_rate = rate;
++        if (s_open) {
++            /* Speaker and mic share the I2S clocks: both reopen at the new
++             * rate, the amp off meanwhile so the switch doesn't pop. */
++            esp_log_level_t lvl = esp_log_level_get("i2s_common");
++            esp_log_level_set("i2s_common", ESP_LOG_NONE);
++            if (muse_board->audio_power) muse_board->audio_power(false);
++            esp_codec_dev_close(s_spk);
++            if (s_mic) esp_codec_dev_close(s_mic);
++            s_open = false;
++            err = open_codecs();
++            if (err == ESP_OK) {
++                apply_volume(muse_settings_volume());
++                apply_mic_gain(muse_settings_mic_gain());
++                if (muse_board->audio_power) muse_board->audio_power(true);
++            }
++            esp_log_level_set("i2s_common", lvl);
++        }
++        ESP_LOGI(TAG, "%d Hz", rate);
++    }
++    unlock();
++    return err;
++}
++
++int muse_audio_rate(void) { return s_rate; }
++
++esp_err_t muse_audio_write_stereo(const int16_t *lr, size_t frames)
++{
++    if (muse_board->mic_init) {
++        vTaskDelay(pdMS_TO_TICKS((frames * 1000 + s_rate - 1) / s_rate));
++        return ESP_OK;
++    }
++    if (!muse_settings_speaker_on()) {
++        /* Muted: the same pace, in silence. */
++        static int16_t quiet[256 * 2];
++        while (frames) {
++            size_t n = frames > 256 ? 256 : frames;
++            if (esp_codec_dev_write(s_spk, quiet, n * 2 * sizeof(int16_t)) != ESP_CODEC_DEV_OK) return ESP_FAIL;
++            frames -= n;
++        }
++        return ESP_OK;
++    }
++    return esp_codec_dev_write(s_spk, (void *)lr, frames * 2 * sizeof(int16_t)) == ESP_CODEC_DEV_OK ? ESP_OK : ESP_FAIL;
++}
++
+ float muse_audio_dbfs(const int16_t *mono, size_t frames)
+ {
+     if (!frames) {
+diff --git a/esp32/components/muse/muse_audio.h b/esp32/components/muse/muse_audio.h
+index ed115e8..f396e49 100644
+--- a/esp32/components/muse/muse_audio.h
++++ b/esp32/components/muse/muse_audio.h
+@@ -52,6 +52,13 @@ esp_err_t muse_audio_read(int16_t *mono, size_t frames);
+ /* Blocking write of `frames` mono samples to the speaker. */
+ esp_err_t muse_audio_write(const int16_t *mono, size_t frames);
+ 
++/* Music: reopens the codecs at `rate` (0 = back to MUSE_AUDIO_RATE), for an
++ * app that holds the audio (muse_voice_lease). */
++esp_err_t muse_audio_set_rate(int rate);
++int muse_audio_rate(void);
++/* Interleaved 16-bit stereo at muse_audio_rate(). */
++esp_err_t muse_audio_write_stereo(const int16_t *lr, size_t frames);
++
+ /* RMS of a buffer in dBFS (-100 for silence). */
+ float muse_audio_dbfs(const int16_t *mono, size_t frames);
+ 
 diff --git a/esp32/components/muse/muse_input.c b/esp32/components/muse/muse_input.c
 index 7c579bb..e729b53 100644
 --- a/esp32/components/muse/muse_input.c
@@ -1784,7 +1885,7 @@ index 394a4fc..b7b554b 100644
  /* Bench screenshots: opens a settings page by name ("home", "wifi", "muse",
   * "ble", "sound", "sleep", "battery", "power") on the next tick. */
 diff --git a/esp32/components/muse/muse_ui.c b/esp32/components/muse/muse_ui.c
-index 2d617ea..a7c13ff 100644
+index 2d617ea..a78efa5 100644
 --- a/esp32/components/muse/muse_ui.c
 +++ b/esp32/components/muse/muse_ui.c
 @@ -14,6 +14,10 @@
@@ -1802,8 +1903,8 @@ index 2d617ea..a7c13ff 100644
  #define MINI_CELL_PX 2          /* Muse's grid cells over a reply that's read */
  #define ANSWER_MS 300           /* Muse making room for a reply, and back */
  #define SPEAKER_PX 64
-+#define EDIT_MUSE_PX 216     /* Muse's size while the face is being edited */
-+#define EDIT_MUSE_Y -14
++#define EDIT_MUSE_PX 184     /* Muse's size while the face is being edited */
++#define EDIT_MUSE_Y -51
  #define SPEAKER_GROW_PX 8       /* how much the speaker button swells while held */
  #define SPEAKER_HOLD_MS 400     /* LVGL's long press */
  
@@ -2190,7 +2291,7 @@ index 2d617ea..a7c13ff 100644
      lv_obj_set_style_border_color(s_pair, lv_color_hex(COLOR_ACCENT), 0);
      lv_obj_set_style_border_width(s_pair, 2, 0);
      lv_obj_remove_flag(s_pair, LV_OBJ_FLAG_SCROLLABLE);
-@@ -1597,39 +1701,64 @@ bool muse_ui_dark(void)
+@@ -1597,39 +1701,65 @@ bool muse_ui_dark(void)
      return s_dark;
  }
  
@@ -2241,6 +2342,7 @@ index 2d617ea..a7c13ff 100644
 +        muse_ui_show_face();
 +        s_chrome_until = 0;
 +    }
++    if (dim != s_dim) ESP_LOGI(TAG, "always on: %s", dim ? "dozing" : "awake");
 +    s_dim = dim;
 +    if (!asleep && was && !s_cover_held) {
 +        lv_obj_add_flag(s_cover, LV_OBJ_FLAG_HIDDEN);   /* woken by a button or motion */
@@ -2249,7 +2351,7 @@ index 2d617ea..a7c13ff 100644
          int target = muse_settings_brightness();
 -        if (s_preview_brightness >= 0) {
 +        if (s_dim) {
-+            target = LV_CLAMP(4, target / 4, 20);
++            target = LV_CLAMP(22, target / 2, 40);   /* dim, but plainly on */
 +        } else if (s_preview_brightness >= 0) {
              if (s_preview_brightness == target) {
                  s_preview_brightness = -1;
@@ -2265,7 +2367,7 @@ index 2d617ea..a7c13ff 100644
      }
      return s_dark;
  }
-@@ -1663,17 +1792,23 @@ static void update_chrome(float now)
+@@ -1663,17 +1793,23 @@ static void update_chrome(float now)
      if (s_tv) {
          int page = lv_tileview_get_tile_active(s_tv) == s_settings;
          bool subpage = muse_settings_ui_in_subpage();
@@ -2292,7 +2394,7 @@ index 2d617ea..a7c13ff 100644
      }
  
      /* Joining, the icon blinks: the compact layout has no state label. */
-@@ -1704,7 +1839,7 @@ static void update_chrome(float now)
+@@ -1704,7 +1840,7 @@ static void update_chrome(float now)
       * read layout unhides it on the way out. A narrow screen gets the hex tail
       * on its own, which is the part that differs between two of them, rather
       * than a head that ends in dots before it gets there. */
@@ -2301,7 +2403,7 @@ index 2d617ea..a7c13ff 100644
      int name_cw = lv_font_get_glyph_width(name_font, 'M', ' ');
      const char *shown = paired ? "" : b.name;
  #if LV_USE_SNAPSHOT
-@@ -1811,7 +1946,7 @@ static void update_power(float now)
+@@ -1811,7 +1947,7 @@ static void update_power(float now)
          snprintf(buf, sizeof(buf), muse_lang_status("BATTERY %d%%"), p.battery_pct);
      }
      if (strcmp(buf, lv_label_get_text(s_power_lbl)) != 0) {
@@ -2310,7 +2412,7 @@ index 2d617ea..a7c13ff 100644
          lv_label_set_text(s_power_lbl, buf);
      }
  }
-@@ -1847,7 +1982,7 @@ static void set_full_reply(bool on)
+@@ -1847,7 +1983,7 @@ static void set_full_reply(bool on)
  #if CONFIG_MUSE_CJK_FONT || CONFIG_MUSE_LATIN_FONT
          set_caption_font(lv_label_get_text(s_caption_lbl));   /* the band's font, padding, height and long mode */
  #else
@@ -2319,7 +2421,7 @@ index 2d617ea..a7c13ff 100644
          lv_obj_set_style_pad_hor(s_caption_lbl, 0, 0);
  #endif
      }
-@@ -1881,7 +2016,7 @@ static void update_status(muse_mode_t mode, float now)
+@@ -1881,7 +2017,7 @@ static void update_status(muse_mode_t mode, float now)
  
      if (name != s_shown_name) {
          const char *shown = muse_lang_status(name);
@@ -2328,7 +2430,7 @@ index 2d617ea..a7c13ff 100644
          lv_label_set_text(s_state_lbl, shown);
          s_shown_name = name;
      }
-@@ -1931,7 +2066,7 @@ static void update_status(muse_mode_t mode, float now)
+@@ -1931,7 +2067,7 @@ static void update_status(muse_mode_t mode, float now)
      }
  
      /* The mic's meter; a reply's page has the room while answering. */
@@ -2337,7 +2439,7 @@ index 2d617ea..a7c13ff 100644
      set_meter_visible(meter);
      if (meter && !s_small) {
          int lit = (int)lroundf(s_level * METER_SEGS);
-@@ -2037,8 +2172,52 @@ static void update_status(muse_mode_t mode, float now)
+@@ -2037,8 +2173,52 @@ static void update_status(muse_mode_t mode, float now)
  }
  
  static volatile bool s_snapshot;
@@ -2390,7 +2492,7 @@ index 2d617ea..a7c13ff 100644
  void muse_ui_bench_page(bool settings)
  {
      s_bench_page = settings ? 1 : 0;   /* applied in the LVGL task */
-@@ -2088,13 +2267,168 @@ void muse_ui_request_snapshot(void)
+@@ -2088,13 +2268,168 @@ void muse_ui_request_snapshot(void)
      s_snapshot = true;
  }
  
@@ -2561,7 +2663,7 @@ index 2d617ea..a7c13ff 100644
      }
  #endif
      update_control_hints(muse_state_mode(NULL));
-@@ -2119,6 +2453,10 @@ static void frame_tick(lv_timer_t *timer)
+@@ -2119,6 +2454,10 @@ static void frame_tick(lv_timer_t *timer)
      if (update_sleep()) {
          return;
      }
@@ -2572,7 +2674,7 @@ index 2d617ea..a7c13ff 100644
  #if CONFIG_MUSE_VIDEO
      if (muse_video_tick()) {
          muse_menu_close();
-@@ -2161,6 +2499,7 @@ static void frame_tick(lv_timer_t *timer)
+@@ -2161,6 +2500,7 @@ static void frame_tick(lv_timer_t *timer)
      }
  
      update_status(mode, now);
@@ -2580,7 +2682,7 @@ index 2d617ea..a7c13ff 100644
  }
  
  esp_err_t muse_ui_start(void)
-@@ -2207,10 +2546,19 @@ esp_err_t muse_ui_start(void)
+@@ -2207,10 +2547,19 @@ esp_err_t muse_ui_start(void)
      build_screen();
      if (s_settings) {
          muse_settings_ui_build(s_settings);
@@ -2600,7 +2702,7 @@ index 2d617ea..a7c13ff 100644
      lv_timer_create(frame_tick, muse_board->frame_ms, NULL);
      s_ready = true;
      muse_board->display_unlock();
-@@ -2229,6 +2577,66 @@ void muse_ui_show_face(void)
+@@ -2229,6 +2578,66 @@ void muse_ui_show_face(void)
      lv_tileview_set_tile(s_tv, s_face, muse_board->epaper ? LV_ANIM_OFF : LV_ANIM_ON);
  }
  

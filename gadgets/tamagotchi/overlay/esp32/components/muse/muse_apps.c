@@ -15,6 +15,7 @@
  */
 
 #include "muse_apps.h"
+#include "muse_weather.h"
 #include "muse_face_edit.h"
 
 #include <dirent.h>
@@ -965,14 +966,13 @@ static void map_close(void)
 
 static void open_settings(void) { muse_ui_open_settings(NULL); }
 static void open_appearance(void) { muse_face_edit_open(); }
-static void open_muse(void) { muse_ui_show_face(); }
 
 static const muse_app_t APPS[] = {
     { .name = "Recorder", .glyph = &bui_glyph_mic, .icon = LV_SYMBOL_AUDIO, .color = 0xff453a, .build = rec_build, .tick = rec_show },
     { .name = "Notes", .glyph = &bui_glyph_notes, .icon = LV_SYMBOL_EDIT, .color = 0xff9f0a, .build = notes_build },
     { .name = "Music", .glyph = &bui_glyph_music, .icon = LV_SYMBOL_PLAY, .color = 0xff375f, .build = mus_build, .tick = mus_tick },
     { .name = "Maps", .glyph = &bui_glyph_map, .icon = LV_SYMBOL_GPS, .color = 0x30d158, .build = map_build, .tick = map_tick, .close = map_close },
-    { .name = "Muse", .glyph = &bui_glyph_chat, .icon = LV_SYMBOL_HOME, .color = 0x5e5ce6, .open_only = open_muse },
+    { .name = "Weather", .glyph = &bui_glyph_weather, .icon = LV_SYMBOL_IMAGE, .color = 0x0a84ff, .build = muse_weather_build, .tick = muse_weather_tick, .close = muse_weather_close },
     { .name = "Compass", .glyph = &bui_glyph_compass, .icon = LV_SYMBOL_UP, .color = 0x0a84ff, .build = cmp_build, .tick = cmp_tick },
     { .name = "Backtrack", .glyph = &bui_glyph_backtrack, .icon = LV_SYMBOL_LOOP, .color = 0x40c8e0, .build = bt_build, .tick = bt_tick },
     { .name = "Files", .glyph = &bui_glyph_folder, .icon = LV_SYMBOL_SD_CARD, .color = 0x636366, .build = files_build, .tick = files_tick },

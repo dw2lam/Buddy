@@ -148,6 +148,23 @@ def gear():
     circle(d, 24, 24, 7, OFF)
     return im
 
+def weather():
+    im, d = canvas()
+    circle(d, 18, 18, 8.5)                         # the sun, peeking
+    for a in range(0, 360, 45):
+        if 20 < a < 160: continue                  # the cloud covers these
+        x, y = 18 + 13.5 * math.cos(math.radians(a)), 18 + 13.5 * math.sin(math.radians(a))
+        x2, y2 = 18 + 17.5 * math.cos(math.radians(a)), 18 + 17.5 * math.sin(math.radians(a))
+        line(d, [(x, y), (x2, y2)], 2.8)
+    # a gap round the cloud, then the cloud
+    for cx, cy, r in ((20, 33, 9.5), (30, 27, 11.5), (38, 34, 8.5)):
+        circle(d, cx, cy, r + 2.6, OFF)
+    rrect(d, 11.5 - 2.6, 31 - 2.6, 46.5 + 2.6, 42.5 + 2.6, 8, OFF)
+    for cx, cy, r in ((20, 33, 9.5), (30, 27, 11.5), (38, 34, 8.5)):
+        circle(d, cx, cy, r)
+    rrect(d, 11.5, 31, 46.5, 42.5, 6)
+    return im
+
 # ---- small line glyphs for the home screen's controls (28 px, thin) ----
 
 def speaker_body(d, cut=False):
@@ -187,7 +204,7 @@ SMALL_PX = 28
 
 GLYPHS = [('mic', mic), ('notes', notes), ('music', music), ('map', maps), ('chat', chat),
           ('compass', compass), ('backtrack', backtrack), ('folder', folder), ('palette', palette),
-          ('gear', gear)]
+          ('gear', gear), ('weather', weather)]
 
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -210,7 +227,7 @@ def main():
     print('wrote', out)
     if len(sys.argv) > 1:
         # preview: each glyph on a coloured squircle, at 2x
-        cols = [0xff453a, 0xff9f0a, 0xff375f, 0x30d158, 0x5e5ce6, 0x0a84ff, 0x40c8e0, 0x636366, 0xbf5af2, 0x636366]
+        cols = [0xff453a, 0xff9f0a, 0xff375f, 0x30d158, 0x5e5ce6, 0x0a84ff, 0x40c8e0, 0x636366, 0xbf5af2, 0x636366, 0x0a84ff]
         D = 76 * 2
         sheet = Image.new('RGB', (len(small) * (D + 16) + 16, D + 32), (0, 0, 0))
         for i, (n, im) in enumerate(small[:len(GLYPHS)]):

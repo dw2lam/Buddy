@@ -1,0 +1,18 @@
+#pragma once
+/* AirPlay to the gadget's speaker (see muse_airplay.c). */
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef struct {
+    bool running, connected, playing;
+    char title[64], artist[64], album[64];
+    uint32_t duration_s, position_s;
+    float level, volume;
+    uint32_t seq;   /* changes with every event */
+} muse_airplay_status_t;
+
+void muse_airplay_start(void);   /* once; it waits for Wi-Fi itself */
+void muse_airplay_status(muse_airplay_status_t *out);
+void muse_airplay_play_pause(void);
+void muse_airplay_next(void);
+void muse_airplay_prev(void);

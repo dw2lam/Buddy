@@ -1,0 +1,30 @@
+menu "AirPlay receiver (airplay-esp32)"
+
+    config AIRPLAY_FORCE_V1
+        bool "Advertise AirPlay 1 (classic RAOP) only"
+        default n
+
+    config OUTPUT_SAMPLE_RATE_HZ
+        int
+        default 44100
+
+    config RESAMPLER_TAPS
+        int "Resampler filter taps"
+        range 4 64
+        default 28
+
+    config AIRPLAY_TIMING_THRESHOLD_MS
+        int "Early/late threshold for buffered streams (ms)"
+        range 2 200
+        default 25
+
+    config AIRPLAY_RT_TIMING_THRESHOLD_MS
+        int "Early/late threshold for realtime streams (ms)"
+        range 2 500
+        default 50
+
+    config ENABLE_AIRPLAY_ARTWORK
+        bool "Receive cover art"
+        default n
+
+endmenu

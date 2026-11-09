@@ -126,6 +126,15 @@ const char *bui_home_name(int home)
     return NAMES[home >= 0 && home < BUI_HOME_COUNT ? home : 0];
 }
 int bui_family_count(void) { return FAMILY_COUNT; }
+
+const lv_font_t *bui_numerals_font(void)
+{
+#ifdef BUDDY_FONT_NUMERALS
+    return BUDDY_FONT_NUMERALS;
+#else
+    return &lv_font_montserrat_28;
+#endif
+}
 const char *bui_family_name(int i) { return FAMILIES[pick(i, FAMILY_COUNT)].name; }
 
 const lv_font_t *bui_family_font(int family, bui_text_style_t style)
