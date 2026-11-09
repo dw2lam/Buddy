@@ -502,7 +502,7 @@ static void plan_direct(double cx, double cy, double scale)
     s_d.dot_x = -1;
     double la, lo;
     float acc;
-    if (where(&la, &lo, &acc)) {
+    if (where(&la, &lo, &acc) && acc < 2000) {
         double x, y;
         geo_to_px(la, lo, s_z, &x, &y);
         s_d.dot_x = (int)((x - cx) * scale) + s_w / 2;
@@ -515,7 +515,7 @@ static void place_dot(void)
 {
     double la, lo;
     float acc;
-    if (!where(&la, &lo, &acc)) {
+    if (!where(&la, &lo, &acc) || acc >= 2000) {   /* a town-wide guess isn't a place to mark */
         lv_obj_add_flag(s_dot, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_halo, LV_OBJ_FLAG_HIDDEN);
         return;
@@ -688,6 +688,24 @@ static bool is_night(void)
     return m < rise || m >= set;
 }
 
+static void on_search_btn(lv_event_t *e)
+{
+    (void)e;
+    muse_nav_search();
+}
+
+/* A place picked (search, Muse): the map goes there, close in. */
+static void focus(double lat, double lon)
+{
+    s_z = LV_CLAMP(s_zmin, 15, s_zmax);
+    geo_to_px(lat, lon, s_z, &s_cx, &s_cy);
+    s_follow = false;
+    s_vx = s_vy = 0;
+    s_dirty = true;
+}
+
+bool muse_map_is_open(void) { return s_img != NULL; }
+
 /* Where directions start: here if known to 2 km, else the weather's place. */
 static bool nav_origin(double *lat, double *lon, bool *precise)
 {
@@ -784,6 +802,22 @@ void muse_map_build(lv_obj_t *page)
     s_attr = bui_text(page, BUI_CAPTION, s_night ? 0x8e8e93 : 0x6c6c70, "\xC2\xA9 OpenStreetMap");
     lv_obj_align(s_attr, LV_ALIGN_BOTTOM_MID, 0, -14);
     muse_nav_build(page, s_night, nav_origin);
+    muse_nav_set_focus(focus);
+    /* Search: the magnifier, left, opposite the zoom. */
+    lv_obj_t *sb = lv_button_create(page);
+    lv_obj_remove_style_all(sb);
+    lv_obj_set_size(sb, 54, 54);
+    lv_obj_set_style_radius(sb, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(sb, lv_color_hex(btn_bg), 0);
+    lv_obj_set_style_bg_opa(sb, LV_OPA_COVER, 0);
+    lv_obj_set_style_opa(sb, LV_OPA_70, LV_STATE_PRESSED);
+    lv_obj_align(sb, LV_ALIGN_CENTER, -178, 0);
+    lv_obj_add_event_cb(sb, on_search_btn, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *si = lv_image_create(sb);
+    lv_image_set_src(si, &bui_glyph_search);
+    lv_obj_set_style_image_recolor_opa(si, LV_OPA_COVER, 0);
+    lv_obj_set_style_image_recolor(si, lv_color_hex(btn_fg), 0);
+    lv_obj_center(si);
 
     /* Where to start: here (GPS, else the Wi-Fi fix), else the weather's
      * place, else the pack's middle. */
@@ -847,4 +881,21 @@ void muse_map_close(void)
     }
     pack_close();
     memset(s_tile, 0, sizeof(s_tile));
+}
+
+/* Bench: what the map is doing. */
+void muse_map_debug(void)
+{
+    int ready = 0, loading = 0;
+    for (int i = 0; i < SLOTS; i++) {
+        ready += s_slot[i].state == 2;
+        loading += s_slot[i].state == 1;
+    }
+    int shown = 0;
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) shown += s_tile[i][j] && !lv_obj_has_flag(s_tile[i][j], LV_OBJ_FLAG_HIDDEN);
+    printf("@map z%d centre %.0f,%.0f direct=%d zoom=%d pressed=%d frame=%u slots ready=%d loading=%d want=%d shown=%d loader=%d\n",
+           s_z, s_cx, s_cy, s_direct, s_zoom_dz, s_pressed, (unsigned)s_frame, ready, loading, s_nwant, shown,
+           s_loader != NULL);
+    fflush(stdout);
 }

@@ -281,6 +281,12 @@ def bike():
     line(d, [(32, 18), (31, 11), (35, 11)], 2.8)                # bars
     return im
 
+def search():
+    im, d = canvas()
+    ring(d, 20, 20, 12, 3.2)
+    line(d, [(29, 29), (40, 40)], 4)
+    return im
+
 def cloud():
     im, d = canvas()
     for cx, cy, r in ((17, 28, 8), (26, 21, 10.5), (34, 28, 8)):
@@ -310,7 +316,7 @@ def sun():
 SMALL = [('speaker', speaker), ('speaker_off', speaker_off), ('mic_line', mic_line), ('power', power),
          ('wifi', wifi), ('moon', moon), ('airplay', airplay), ('aod', aod), ('torch', torch), ('sun', sun),
          ('clock', clock), ('calendar', calendar), ('cloud', cloud), ('keyboard', keyboard),
-         ('car', car), ('walk', walk), ('bike', bike)]
+         ('car', car), ('walk', walk), ('bike', bike), ('search', search)]
 SMALL_PX = 28
 
 GLYPHS = [('mic', mic), ('notes', notes), ('music', music), ('map', maps), ('chat', chat),

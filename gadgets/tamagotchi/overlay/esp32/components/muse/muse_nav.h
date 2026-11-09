@@ -13,3 +13,17 @@ void muse_nav_view(int z, double cx, double cy, int w, int h);     /* the map mo
 void muse_nav_tick(void);
 bool muse_nav_busy(void);
 void muse_nav_close(void);
+
+/* Maps' search sheet (the magnifier). */
+void muse_nav_search(void);
+/* Where to look when a place is picked (the map centres on it). */
+typedef void (*muse_nav_focus_fn)(double lat, double lon);
+void muse_nav_set_focus(muse_nav_focus_fn fn);
+
+/* Directions asked for from any task (Muse's maps.directions): Maps opens,
+ * the place is found and routed to by mode (0 car, 1 foot, 2 bike); done is
+ * called once with what came of it. False when one is already under way. */
+typedef void (*muse_nav_done_fn)(void *ctx, bool ok, const char *text);
+bool muse_nav_request(const char *dest, int mode, muse_nav_done_fn done, void *ctx);
+/* Each frame, on the UI task. open_maps opens Maps and says if it's up. */
+void muse_nav_poll(bool (*open_maps)(void));

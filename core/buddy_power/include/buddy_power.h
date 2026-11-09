@@ -33,6 +33,11 @@ typedef struct {
     int battery_mv;    /* 0 when the board can't measure it */
     bool charging;
     bool usb;
+    /* Charging power, estimated: the AXP2101 has no current meter, so in its
+     * constant-current phase it's the battery voltage times the charge current
+     * it's set to. -1 when not known, -2 while it tops up (constant voltage,
+     * the current tapering). */
+    int charge_mw;
 } buddy_power_t;
 
 #define BUDDY_POWER_KEY_PRESS   (1u << 0)

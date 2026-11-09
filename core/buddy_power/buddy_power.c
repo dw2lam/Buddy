@@ -40,6 +40,7 @@ static const char *TAG = "buddy_power";
 #define REG_LDO_ONOFF0 0x90     /* ALDO1-4, BLDO1-2, CPUSLDO, DLDO1 from bit0 */
 #define REG_LDO_ONOFF1 0x91     /* bit0 = DLDO2 */
 #define REG_BAT_PERCENT 0xA4
+#define REG_ICC 0x62            /* constant-current charge setting, bits[4:0] */
 
 /* INTEN2 / INTSTS2 power-key bits. */
 #define PKEY_POS_EDGE (1u << 0) /* released */
@@ -215,6 +216,16 @@ esp_err_t buddy_power_read_power(buddy_power_t *out)
     }
     if (battery && rd(REG_VBAT_H, &hi) == ESP_OK && rd(REG_VBAT_L, &lo) == ESP_OK) {
         out->battery_mv = (hi & 0x1F) << 8 | lo;
+    }
+    /* Status2 bits[2:0]: 2 constant current, 3 constant voltage. */
+    out->charge_mw = -1;
+    uint8_t icc;
+    if (out->charging && (s2 & 0x7) == 3) {
+        out->charge_mw = -2;
+    } else if (out->charging && (s2 & 0x7) == 2 && out->battery_mv && rd(REG_ICC, &icc) == ESP_OK) {
+        int code = icc & 0x1F;   /* 4..8: 100..200 mA in 25s; 9..16: 300..1000 mA in 100s */
+        int ma = code <= 8 ? code * 25 : code <= 16 ? (code - 6) * 100 : 0;
+        if (ma) out->charge_mw = out->battery_mv * ma / 1000;
     }
     return ESP_OK;
 }

@@ -21,6 +21,11 @@
 #include <strings.h>
 
 #include "buddy_route.h"
+#include "cJSON.h"
+#include "esp_crt_bundle.h"
+#include "esp_http_client.h"
+#include "muse_qwerty.h"
+#include "muse_settings_ui.h"
 #include "buddy_ui.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -95,12 +100,22 @@ static void route_task(void *arg)
     job_t j = *(job_t *)arg;
     heap_caps_free(arg);
     char path[96];
-    size_t mem_size = buddy_route_mem_size(CACHE_BLOCKS, MAX_NODES);
-    void *mem = heap_caps_malloc(mem_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    /* The arena: as much as PSRAM has to spare in one piece, down to a third
+     * (a smaller block cache only means more reads; fewer nodes, shorter reach). */
+    static const struct { uint16_t blocks; uint32_t nodes; } SIZES[] = { { 64, 16000 }, { 40, 12000 }, { 24, 9000 } };
+    void *mem = NULL;
+    size_t mem_size = 0;
+    uint16_t blocks = 0;
+    for (int k = 0; k < 3 && !mem; k++) {
+        mem_size = buddy_route_mem_size(SIZES[k].blocks, SIZES[k].nodes);
+        mem = heap_caps_malloc(mem_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        blocks = SIZES[k].blocks;
+    }
     buddy_route_t *r = NULL;
     int err = !pack_path(j.mode, path, sizeof(path)) ? BUDDY_ROUTE_ERR_IO
               : !mem                                  ? BUDDY_ROUTE_ERR_NOMEM
-                                                      : buddy_route_open(&r, path, mem, mem_size, CACHE_BLOCKS);
+                                                      : buddy_route_open(&r, path, mem, mem_size, blocks);
+    if (mem) ESP_LOGI(TAG, "route arena %u KB", (unsigned)(mem_size / 1024));
     buddy_route_pos_t from, to;
     buddy_route_result_t res = { .pts = s_pts, .max_pts = MAX_PTS, .steps = s_stepv, .max_steps = MAX_STEPS };
     if (!err) err = buddy_route_snap(r, j.flat, j.flon, 3000, &from);
@@ -294,6 +309,295 @@ static lv_obj_t *round_btn(lv_obj_t *parent, const lv_image_dsc_t *g, int x, lv_
     return b;
 }
 
+/* ---- finding a place by name: OpenStreetMap's Nominatim, within the maps' box ---- */
+
+#define FOUND_MAX 5
+typedef struct {
+    char name[48];
+    char where[64];
+    double lat, lon;
+} found_t;
+
+static found_t s_found[FOUND_MAX];
+static volatile int s_nfound;
+static volatile bool s_found_new, s_searching;
+static char s_query[96];
+static lv_obj_t *s_sheet, *s_sheet_ta, *s_list;
+static muse_nav_focus_fn s_focus;
+
+/* The request from Muse, waiting for the UI (muse_nav_poll). */
+static portMUX_TYPE s_req_lock = portMUX_INITIALIZER_UNLOCKED;
+static struct {
+    bool pending, searching, routing;
+    char dest[96];
+    int mode;
+    muse_nav_done_fn done;
+    void *ctx;
+} s_req;
+
+static void url_encode(const char *in, char *out, size_t n)
+{
+    size_t k = 0;
+    for (const unsigned char *c = (const unsigned char *)in; *c && k + 4 < n; c++) {
+        if ((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '-' || *c == '.') {
+            out[k++] = (char)*c;
+        } else if (*c == ' ') {
+            out[k++] = '+';
+        } else {
+            k += (size_t)snprintf(out + k, n - k, "%%%02X", *c);
+        }
+    }
+    out[k] = 0;
+}
+
+/* Blocking (a task's own): up to FOUND_MAX places for `q`; -1 on a network failure. */
+static int nominatim(const char *q, found_t *out)
+{
+    char enc[200], url[400];
+    url_encode(q, enc, sizeof(enc));
+    snprintf(url, sizeof(url),
+             "https://nominatim.openstreetmap.org/search?q=%s&format=jsonv2&limit=%d&addressdetails=0"
+             "&viewbox=-81.40,43.95,-79.10,42.85&bounded=1",
+             enc, FOUND_MAX);
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .timeout_ms = 10000,
+        .buffer_size = 2048,
+        .buffer_size_tx = 1024,
+        .user_agent = "BuddyGadget/1.0 (ESP32 offline maps)",   /* Nominatim asks every app to name itself */
+        .crt_bundle_attach = esp_crt_bundle_attach,
+    };
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    if (!c) return -1;
+    int n = -1;
+    char *body = NULL;
+    if (esp_http_client_open(c, 0) == ESP_OK && esp_http_client_fetch_headers(c) >= 0 &&
+        esp_http_client_get_status_code(c) == 200) {
+        const int MAX = 24 * 1024;
+        body = heap_caps_malloc(MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        int len = 0, r;
+        while (body && (r = esp_http_client_read(c, body + len, MAX - 1 - len)) > 0) len += r;
+        if (body) body[len] = 0;
+    }
+    esp_http_client_close(c);
+    esp_http_client_cleanup(c);
+    cJSON *j = body ? cJSON_Parse(body) : NULL;
+    if (cJSON_IsArray(j)) {
+        n = 0;
+        const cJSON *it;
+        cJSON_ArrayForEach(it, j) {
+            if (n >= FOUND_MAX) break;
+            const cJSON *la = cJSON_GetObjectItem(it, "lat"), *lo = cJSON_GetObjectItem(it, "lon");
+            const cJSON *nm = cJSON_GetObjectItem(it, "name"), *dn = cJSON_GetObjectItem(it, "display_name");
+            if (!cJSON_IsString(la) || !cJSON_IsString(lo) || !cJSON_IsString(dn)) continue;
+            found_t *f = &out[n++];
+            f->lat = atof(la->valuestring);
+            f->lon = atof(lo->valuestring);
+            const char *d = dn->valuestring;
+            const char *first = cJSON_IsString(nm) && nm->valuestring[0] ? nm->valuestring : d;
+            snprintf(f->name, sizeof(f->name), "%.*s", (int)strcspn(first, ","), first);
+            const char *rest = strchr(d, ',');   /* "CN Tower, 290, Bremner Boulevard, ..." -> the rest */
+            snprintf(f->where, sizeof(f->where), "%s", rest ? rest + 2 : "");
+        }
+    }
+    cJSON_Delete(j);
+    free(body);
+    return n;
+}
+
+static void search_task(void *arg)
+{
+    (void)arg;
+    s_nfound = nominatim(s_query, s_found);
+    s_searching = false;
+    s_found_new = true;
+    vTaskDeleteWithCaps(NULL);
+}
+
+static bool start_search(const char *q)
+{
+    if (s_searching) return false;
+    snprintf(s_query, sizeof(s_query), "%s", q);
+    s_searching = true;
+    s_found_new = false;
+    if (xTaskCreatePinnedToCoreWithCaps(search_task, "nav_find", 8192, NULL, 3, NULL, tskNO_AFFINITY,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        s_searching = false;
+        return false;
+    }
+    return true;
+}
+
+static void close_sheet(void)
+{
+    if (!s_sheet) return;
+    lv_obj_t *sh = s_sheet;
+    s_sheet = s_sheet_ta = s_list = NULL;
+    lv_obj_delete_async(sh);
+}
+
+static void on_sheet_x(lv_event_t *e)
+{
+    (void)e;
+    close_sheet();
+}
+
+static void go_to(double lat, double lon)
+{
+    if (s_focus) s_focus(lat, lon);
+    muse_nav_pin(lat, lon);
+}
+
+static void on_pick(lv_event_t *e)
+{
+    int k = (int)(intptr_t)lv_event_get_user_data(e);
+    if (k < 0 || k >= s_nfound) return;
+    close_sheet();
+    go_to(s_found[k].lat, s_found[k].lon);
+}
+
+static void show_results(void)
+{
+    if (!s_list) return;
+    lv_obj_clean(s_list);
+    if (s_searching) {
+        bui_text(s_list, BUI_BODY, 0x8e8e93, "Searching...");
+        return;
+    }
+    if (s_nfound <= 0) {
+        bui_text(s_list, BUI_BODY, 0x8e8e93, s_nfound < 0 ? "Couldn't search (Wi-Fi?)" : "Nothing found on these maps");
+        return;
+    }
+    for (int k = 0; k < s_nfound; k++) {
+        lv_obj_t *r = lv_button_create(s_list);
+        lv_obj_remove_style_all(r);
+        lv_obj_set_size(r, 330, LV_SIZE_CONTENT);
+        lv_obj_set_style_bg_color(r, lv_color_hex(0x1c1c1e), 0);
+        lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(r, lv_color_hex(0x2c2c2e), LV_STATE_PRESSED);
+        lv_obj_set_style_radius(r, 16, 0);
+        lv_obj_set_style_pad_all(r, 12, 0);
+        lv_obj_add_event_cb(r, on_pick, LV_EVENT_CLICKED, (void *)(intptr_t)k);
+        lv_obj_t *n = bui_text(r, BUI_HEADLINE, 0xffffff, s_found[k].name);
+        lv_obj_set_width(n, 306);
+        lv_label_set_long_mode(n, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_t *w = bui_text(r, BUI_FOOTNOTE, 0x8e8e93, s_found[k].where);
+        lv_obj_set_width(w, 306);
+        lv_label_set_long_mode(w, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_align(w, LV_ALIGN_TOP_LEFT, 0, 28);
+    }
+}
+
+static void on_find(lv_event_t *e)
+{
+    (void)e;
+    const char *q = s_sheet_ta ? lv_textarea_get_text(s_sheet_ta) : "";
+    while (*q == ' ') q++;
+    if (!*q || !start_search(q)) {
+        close_sheet();
+        return;
+    }
+    /* The keyboard gives way to what's found. */
+    lv_obj_clean(s_sheet);
+    s_sheet_ta = NULL;
+    lv_obj_set_flex_flow(s_sheet, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_sheet, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_top(s_sheet, 60, 0);
+    lv_obj_set_style_pad_bottom(s_sheet, 100, 0);
+    lv_obj_set_style_pad_row(s_sheet, 8, 0);
+    lv_obj_add_flag(s_sheet, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(s_sheet, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(s_sheet, LV_SCROLLBAR_MODE_OFF);
+    bui_text(s_sheet, BUI_HEADLINE, 0xffffff, s_query);
+    s_list = lv_obj_create(s_sheet);
+    lv_obj_remove_style_all(s_list);
+    lv_obj_set_size(s_list, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(s_list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(s_list, 8, 0);
+    lv_obj_t *x = lv_button_create(s_sheet);
+    lv_obj_remove_style_all(x);
+    lv_obj_add_flag(x, LV_OBJ_FLAG_FLOATING);
+    lv_obj_set_size(x, 136, 44);
+    lv_obj_align(x, LV_ALIGN_BOTTOM_MID, 0, -36);
+    lv_obj_set_style_radius(x, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(x, lv_color_hex(0x2c2c2e), 0);
+    lv_obj_set_style_bg_opa(x, LV_OPA_COVER, 0);
+    lv_obj_add_event_cb(x, on_sheet_x, LV_EVENT_CLICKED, NULL);
+    lv_obj_center(bui_text(x, BUI_HEADLINE, 0xffffff, "Cancel"));
+    show_results();
+}
+
+void muse_nav_search(void)
+{
+    if (s_sheet) return;
+    muse_settings_ui_drop_text();   /* the keyboard is one at a time */
+    s_sheet = lv_obj_create(lv_screen_active());
+    lv_obj_remove_style_all(s_sheet);
+    lv_obj_set_size(s_sheet, lv_pct(100), lv_pct(100));
+    lv_obj_remove_flag(s_sheet, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_sheet, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(s_sheet, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_sheet, LV_OPA_COVER, 0);
+    lv_obj_t *x = lv_button_create(s_sheet);
+    lv_obj_remove_style_all(x);
+    lv_obj_set_size(x, 44, 44);
+    lv_obj_set_ext_click_area(x, 8);
+    lv_obj_align(x, LV_ALIGN_TOP_MID, 0, 22);
+    lv_obj_add_event_cb(x, on_sheet_x, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *xl = lv_label_create(x);
+    lv_label_set_text(xl, LV_SYMBOL_CLOSE);
+    lv_obj_set_style_text_color(xl, lv_color_hex(0x8e8e93), 0);
+    lv_obj_center(xl);
+    s_sheet_ta = lv_textarea_create(s_sheet);
+    lv_textarea_set_one_line(s_sheet_ta, true);
+    lv_textarea_set_max_length(s_sheet_ta, 80);
+    lv_textarea_set_placeholder_text(s_sheet_ta, "Search Maps");
+    lv_obj_set_size(s_sheet_ta, 340, 48);
+    lv_obj_align(s_sheet_ta, LV_ALIGN_TOP_MID, 0, 72);
+    lv_obj_set_style_text_font(s_sheet_ta, bui_font(BUI_BODY), 0);
+    lv_obj_set_style_text_color(s_sheet_ta, lv_color_white(), 0);
+    lv_obj_set_style_text_color(s_sheet_ta, lv_color_hex(0x8e8e93), LV_PART_TEXTAREA_PLACEHOLDER);
+    lv_obj_set_style_bg_color(s_sheet_ta, lv_color_hex(0x1c1c1e), 0);
+    lv_obj_set_style_bg_opa(s_sheet_ta, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_sheet_ta, 0, 0);
+    lv_obj_set_style_radius(s_sheet_ta, 24, 0);
+    lv_obj_set_style_pad_hor(s_sheet_ta, 18, 0);
+    lv_obj_set_style_pad_ver(s_sheet_ta, 12, 0);
+    lv_obj_add_state(s_sheet_ta, LV_STATE_FOCUSED);
+    lv_obj_t *kb = muse_qwerty_create(s_sheet, s_sheet_ta);
+    lv_obj_align(kb, LV_ALIGN_TOP_MID, 0, 128);
+    lv_obj_add_event_cb(kb, on_find, LV_EVENT_READY, NULL);
+    muse_qwerty_reset(kb, false);
+    muse_qwerty_set_done_text("Search");
+}
+
+/* ---- directions asked for from elsewhere (Muse) ---- */
+
+bool muse_nav_request(const char *dest, int mode, muse_nav_done_fn done, void *ctx)
+{
+    portENTER_CRITICAL(&s_req_lock);
+    bool busy = s_req.pending || s_req.searching || s_req.routing;
+    if (!busy) {
+        snprintf(s_req.dest, sizeof(s_req.dest), "%s", dest);
+        s_req.mode = mode >= 0 && mode < 3 ? mode : 0;
+        s_req.done = done;
+        s_req.ctx = ctx;
+        s_req.pending = true;
+    }
+    portEXIT_CRITICAL(&s_req_lock);
+    return !busy;
+}
+
+static void req_finish(bool ok, const char *text)
+{
+    muse_nav_done_fn done = s_req.done;
+    void *ctx = s_req.ctx;
+    s_req.pending = s_req.searching = s_req.routing = false;
+    s_req.done = NULL;
+    if (done) done(ctx, ok, text);
+}
+
 void muse_nav_build(lv_obj_t *page, bool night, muse_nav_origin_fn origin)
 {
     s_page = page;
@@ -440,8 +744,57 @@ void muse_nav_tick(void)
 
 bool muse_nav_busy(void) { return s_task != NULL; }
 
+void muse_nav_set_focus(muse_nav_focus_fn fn) { s_focus = fn; }
+
+/* On the UI task, each frame: a request from Muse moves along (it needs Maps
+ * open: open_maps does that), and search results come in. */
+void muse_nav_poll(bool (*open_maps)(void))
+{
+    if (s_list && s_found_new && !s_req.searching) {
+        s_found_new = false;
+        show_results();
+    }
+    if (s_req.pending) {
+        if (!open_maps || !open_maps() || !s_card) return;   /* Maps first */
+        s_req.pending = false;
+        if (!start_search(s_req.dest)) {
+            req_finish(false, "busy searching");
+            return;
+        }
+        s_req.searching = true;
+        return;
+    }
+    if (s_req.searching && s_found_new) {
+        s_found_new = false;
+        s_req.searching = false;
+        if (s_nfound <= 0) {
+            req_finish(false, s_nfound < 0 ? "couldn't search (no internet?)" : "no such place on the offline maps");
+            return;
+        }
+        s_mode = s_req.mode;   /* the pin starts the route this way */
+        go_to(s_found[0].lat, s_found[0].lon);
+        if (!s_task && s_state != 1) start_route(s_req.mode);
+        paint_modes();
+        s_req.routing = true;
+        return;
+    }
+    if (s_req.routing && (s_state == 2 || s_state == 3)) {
+        char b[160];
+        static const char *const HOW[3] = { "driving", "walking", "cycling" };
+        if (s_state == 2) {
+            snprintf(b, sizeof(b), "%s: %u min %s, %.1f km%s", s_found[0].name, (unsigned)((s_time + 59) / 60), HOW[s_mode],
+                     s_dist / 1000.0, s_approx ? " (from an approximate start: no GPS fix)" : "");
+        } else {
+            snprintf(b, sizeof(b), "%s: %s", s_found[0].name, s_err);
+        }
+        req_finish(s_state == 2, b);
+    }
+}
+
 void muse_nav_close(void)
 {
+    close_sheet();
+    if (s_req.routing || s_req.searching) req_finish(false, "Maps was closed");
     for (int i = 0; i < 300 && s_task; i++) vTaskDelay(pdMS_TO_TICKS(10));   /* a route being found finishes first */
     s_page = s_card = s_info = s_line = s_pin = s_steps = NULL;
     memset(s_mode_btn, 0, sizeof(s_mode_btn));
