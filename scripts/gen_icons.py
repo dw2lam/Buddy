@@ -243,6 +243,16 @@ def calendar():
             circle(d, x, y, 2.1)
     return im
 
+def keyboard():
+    im, d = canvas()
+    rrect(d, 4, 12, 44, 37, 5)
+    rrect(d, 6.8, 14.8, 41.2, 34.2, 3, OFF)
+    for y in (19.5, 25):
+        for x in range(11, 39, 6):
+            rrect(d, x - 1.8, y - 1.6, x + 1.8, y + 1.6, 0.8)
+    rrect(d, 15, 29, 33, 31.6, 1.2)
+    return im
+
 def cloud():
     im, d = canvas()
     for cx, cy, r in ((17, 28, 8), (26, 21, 10.5), (34, 28, 8)):
@@ -271,7 +281,7 @@ def sun():
 
 SMALL = [('speaker', speaker), ('speaker_off', speaker_off), ('mic_line', mic_line), ('power', power),
          ('wifi', wifi), ('moon', moon), ('airplay', airplay), ('aod', aod), ('torch', torch), ('sun', sun),
-         ('clock', clock), ('calendar', calendar), ('cloud', cloud)]
+         ('clock', clock), ('calendar', calendar), ('cloud', cloud), ('keyboard', keyboard)]
 SMALL_PX = 28
 
 GLYPHS = [('mic', mic), ('notes', notes), ('music', music), ('map', maps), ('chat', chat),

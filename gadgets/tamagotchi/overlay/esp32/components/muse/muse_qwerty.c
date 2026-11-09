@@ -369,6 +369,11 @@ lv_obj_t *muse_qwerty_create(lv_obj_t *parent, lv_obj_t *ta)
     return s_kb;
 }
 
+void muse_qwerty_set_done_text(const char *text)
+{
+    if (s_done && lv_obj_get_child_count(s_done)) lv_label_set_text(lv_obj_get_child(s_done, 0), text);
+}
+
 void muse_qwerty_reset(lv_obj_t *kb, bool password)
 {
     (void)kb;

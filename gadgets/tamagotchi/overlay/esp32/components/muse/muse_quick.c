@@ -227,8 +227,9 @@ void muse_quick_build(lv_obj_t *tile)
     lv_obj_set_style_radius(s_slider, SLIDER_H / 2, 0);
     lv_obj_set_style_bg_color(s_slider, lv_color_hex(OFF_BG), 0);
     lv_obj_set_style_bg_opa(s_slider, LV_OPA_COVER, 0);
-    lv_obj_set_style_clip_corner(s_slider, true, 0);
-    lv_obj_set_style_radius(s_slider, 0, LV_PART_INDICATOR);
+    /* A rounded fill rather than clipping to the track: clipping draws the
+     * slider through a mask, the page's costliest part while it slides. */
+    lv_obj_set_style_radius(s_slider, SLIDER_H / 2, LV_PART_INDICATOR);
     lv_obj_set_style_bg_color(s_slider, lv_color_hex(ON_BG), LV_PART_INDICATOR);
     lv_obj_set_style_bg_opa(s_slider, LV_OPA_COVER, LV_PART_INDICATOR);
     lv_obj_set_style_bg_opa(s_slider, LV_OPA_TRANSP, LV_PART_KNOB);
@@ -240,7 +241,6 @@ void muse_quick_build(lv_obj_t *tile)
     for (int i = 0; i < Q_SWITCHES; i++) {
         s_sq[i] = plate(tile, SQ, SQ, 26, (i - 1) * SQ_PITCH, SQ_Y, on_switch, (void *)(intptr_t)i);
         s_sq_icon[i] = icon(s_sq[i], glyph((q_t)i), 0xffffff);
-        lv_image_set_scale(s_sq_icon[i], 300);
         lv_obj_center(s_sq_icon[i]);
     }
 
