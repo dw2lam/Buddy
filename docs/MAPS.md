@@ -230,6 +230,10 @@ circle never needs more than the 3x3 block.
 
 ## 5. Next: offline driving, walking and biking directions
 
+(Built: see section 6. This section is the original plan; the shipped format differs
+in the details, and the car speed-up is sampled reach instead of a contraction
+hierarchy.)
+
 Biking is a third mode, built the same way: ways a bicycle may use
 (cycleway, path and track unless bicycle=no, residential to primary, service;
 not motorways, trunks or anything tagged bicycle=no), weighted to prefer
@@ -313,3 +317,199 @@ panel push.
 - `maxspeed` tags for ETA
 - `oneway` and `access` handling
 - a turn-instruction generator that works from edge angles and name changes
+
+## 6. Routing packs (built)
+
+Generator: `scripts/gen_route_pack.py` (plus `scripts/route_reach.c`, which it compiles
+and runs for each pack; about 25 s for car, 70 s for foot, 40 s for bike on 14 threads). Packs: `.mapwork/out/ontario-{car,foot,bike}.rpk`. Device
+code: `core/buddy_route` (plain C, stdio only, host test under `test/`). Same extract and
+bbox as the tile packs. Map data © OpenStreetMap contributors, ODbL 1.0; the attribution
+is in each pack's metadata JSON.
+
+```
+.mapwork/venv/bin/python scripts/gen_route_pack.py     # parse (~50 s, cached) + 3 packs (~50 s)
+sh core/buddy_route/test/run.sh                         # routes + checks -> preview/routes/*.json
+.mapwork/venv/bin/python scripts/gen_route_pack.py preview   # -> preview/routes/*.png
+```
+
+### 6.1 What was built
+
+| | car | foot | bike |
+|---|---|---|---|
+| file | 41.5 MB | 139.2 MB | 77.8 MB |
+| OSM ways used | 304,349 | 798,922 | 498,163 |
+| vertices (junctions, after degree-2 contraction) | 299,023 | 1,067,800 | 626,355 |
+| edges (each stored as an arc at both ends) | 411,576 | 1,557,347 | 828,904 |
+| one-way edges | 56,158 | 0 | 70,748 |
+| graph blocks (4 KB) | 4,130 (16.9 MB) | 15,438 (63.2 MB) | 8,385 (34.3 MB) |
+| edge records + shapes | 19.6 MB | 65.6 MB | 36.4 MB |
+| shape points | 2.02 M | 5.49 M | 3.31 M |
+| names/refs (deduped) | 708 KB | 755 KB | 743 KB |
+| snap grid (502 x ~690 cells of ~280 m) | 4.3 MB | 9.7 MB | 6.3 MB |
+| vertices dropped outside the largest strongly connected component | 8,628 | 19,792 | 19,948 |
+
+Mode rules:
+
+- **car:** motorway..tertiary (+ links), unclassified, residential, living_street,
+  service (not parking_aisle / driveway / drive-through / emergency_access), road.
+  `motorcar` > `motor_vehicle` > `vehicle` > `access` decides access (no, private,
+  agricultural, forestry, ... are out). Oneway: yes/1/true, -1/reverse, roundabouts,
+  implied on motorway and motorway_link; reversible/alternating ways are dropped.
+  Weight = travel time in 0.1 s: tagged `maxspeed` x 0.95 (motorway/trunk), 0.8
+  (primary/secondary), 0.75 (tertiary), 0.7 (links), else a class default (100, 80, 60,
+  55, 50, 45 unclassified, 35 residential, 15 service/living street; links 60..30 km/h).
+  Toll is flagged, not penalised.
+- **foot:** every walkable class including footway, path, pedestrian, steps (x1.3),
+  cycleway, track, bridleway and all roads; motorway/trunk only with foot=yes; foot=no
+  or access=no/private without foot=yes is out. No oneway. Weight = metres.
+- **bike:** cycleway, path, track, roads primary..residential, service, living_street;
+  footway/pedestrian/bridleway/steps only with bicycle=yes/designated; never
+  motorway/trunk or bicycle=no. Oneway applies unless oneway:bicycle=no or
+  cycleway(:left/:right/:both)=opposite*. Weight = metres x factor: cycleway or
+  bicycle=designated 0.8, road with cycleway=track 0.85-0.9, cycleway=lane 0.9-1.05,
+  residential 1.0, tertiary 1.15, secondary 1.5, primary 1.8 (without infrastructure),
+  unpaved x1.25. Edges on cycle infrastructure carry a flag (the result reports metres on it).
+
+### 6.2 Byte layout (`.rpk`, version 1, little-endian, 4096-byte blocks)
+
+Coordinates are i32 in 1e-5 degree units everywhere (about 1.1 m).
+
+```
+block 0: header (128 B, rest zero)
+  0   4  magic "BRPK"            4  2  version = 1          6  2  header_size = 128
+  8   1  mode 0 car 1 foot 2 bike                           9  1  block_shift = 12
+  10  1  weight_unit: 0 = 0.1 s (car), 1 = metres x factor (foot, bike)
+  11  1  reserved
+  12  4  f32 h_scale: weight units per metre of straight line, a lower bound
+         (car 10 / v_max = 0.345, foot 1.0, bike 0.8)
+  16  4  f32 nominal speed m/s for ETA when weight_unit = 1 (foot 1.33, bike 4.4)
+  20  4  graph_block0 (= 1)         24  4  graph_blocks
+  28  4  vertex_count               32  4  edge_count
+  36  4  edges_off                  40  4  edges_len
+  44  4  strings_off                48  4  strings_len
+  52  4  grid_off: u32 cell_start[rows*cols + 1]
+  56  4  grid_list_off: u32 edge offsets grouped by cell
+  60  4  i32 grid_lat0              64  4  i32 grid_lon0      (south-west corner)
+  68  2  grid_dlat (250)            70  2  grid_dlon (350)    (cell size, 1e-5 deg)
+  72  2  grid_rows                  74  2  grid_cols          (cell = r * cols + c)
+  76  4  f32 reach_base (50 m)      80  4  f32 reach_growth (1.0362)   base 0 = no reach data
+  84  4  meta_off                   88  4  meta_len           (UTF-8 JSON)
+  92  4  file_size
+  96  4  f32 reach_mul (1.15)      100  4  f32 reach_add (1000 m)
+  104 24 reserved
+
+graph block k (file block graph_block0 + k), 4096 B:
+  u16 nverts, u16 narcs, u32 reserved
+  vertex x nverts, 12 B:  i32 lat, i32 lon, u16 first_arc (index into this block's
+                          arcs), u8 narcs, u8 reach code
+  arc x narcs, 16 B:      u32 target  bits 0-23 = vertex id, bits 24-31 = its reach code
+                          u32 edge    file offset of the edge record
+                          u16 weight  (>= 1)
+                          i16 dlat, i16 dlon   target minus this vertex
+                          u8  info    bits 0-4 class, bit5 OUT (this -> target allowed),
+                                      bit6 IN (target -> this allowed), bit7 roundabout
+                          u8  bearing heading leaving along the edge, 256/turn,
+                                      0 = north, measured ~15 m out
+
+  vertex id = k << 8 | slot (k < 65536). Vertices are grouped by reach band
+  (>= 25 km, >= 6 km, >= 1.5 km, rest), Hilbert-ordered within a band, and a band
+  change starts a new block. Arcs of a vertex sit right after the vertex table of
+  the same block, so expanding a vertex is one block. The target's coordinates
+  (dlat/dlon) and reach code ride in the arc, so relaxing never reads the
+  target's block.
+
+edge record (4-byte aligned, Hilbert order by midpoint), 32 B + 4 B per extra point:
+  u32 a, u32 b          end vertex ids; the polyline runs a -> b
+  u32 name, u32 ref     string-section offsets, 0xFFFFFFFF = none
+  u16 length_m, u16 weight, u8 class,
+  u8  flags             bit0 a->b ok, bit1 b->a ok, bit2 roundabout, bit3 cycle
+                        infrastructure, bit4 toll
+  u16 npts (2..1000), i32 lat0, i32 lon0, then (i16 dlat, i16 dlon) x (npts - 1)
+
+reach code k: 0 = none, 1..254 = reach <= 50 m x 1.0362^(k-1) (rounded up; 254 = 400 km),
+  255 = unbounded (every vertex of a pack built with --reach-sources 0)
+
+road classes: 0 motorway 1 trunk 2 primary 3 secondary 4 tertiary 5 unclassified
+  6 residential 7 living_street 8 service 9 motorway_link 10 trunk_link 11 primary_link
+  12 secondary_link 13 tertiary_link 14 track 15 path 16 footway 17 cycleway
+  18 pedestrian 19 steps 20 bridleway 21 road
+```
+
+Graph build: a vertex is an OSM node shared by two routable ways or a way end. Runs of
+degree-2 vertices are contracted when both sides agree on class, name, ref, roundabout,
+allowed directions, cycle infrastructure and toll. Edges are cut at 5 km and 1000 points,
+raw OSM steps over 1 km are pre-split (so deltas fit i16 and weights fit u16), loops are
+split at their middle node. Only the largest strongly connected component (under the
+mode's oneway rules) is kept, so a snapped point is never in an island or a one-way trap.
+
+### 6.3 Device search (`core/buddy_route`)
+
+API: `buddy_route_open(&r, path, arena, size, cache_blocks)`,
+`buddy_route_snap(r, lat, lon, max_m, &pos)`, `buddy_route_find(r, &from, &to, opts, &res)`
+(result: polyline in caller arrays, steps with turn type, roundabout exit, bearing,
+distance, time, street name and ref; `buddy_route_step_text` formats one).
+
+- **Snap:** ring search over the grid cells around the point, nearest point on any edge
+  polyline, stopping once the best distance beats the next ring. A car snap adds 25 m
+  to motorway/trunk edges, so a fix beside the 401 lands on the local street.
+- **A\*:** heuristic = straight line x h_scale; a fixed-size hash table of search nodes
+  (16 B each) and a binary heap with decrease-key (8 B each). If the table fills, or
+  `max_expansions` (default 200k) is reached, the result is `BUDDY_ROUTE_ERR_LIMIT`.
+- **Speed-up: sampled reach (all three packs).** `route_reach.c` grows 12,000
+  shortest-path trees per pack (on the pack's own weight) and keeps, per vertex, the largest
+  min(metres from the root, metres down to its farthest descendant). On the device a
+  vertex is not entered when reach x 1.15 + 1 km is below its straight-line distance to
+  both route ends. The start and end edges' vertices are never pruned, and if a pruned
+  search finds nothing it reruns unpruned. Measured against plain A*: London to Toronto
+  8,156 expansions instead of 115,878, and the same route. On 258 random region-wide
+  pairs: 0 routes worse, average 4,081 expansions (plain A*: 66,395), at most 10,871
+  search nodes and 608 block reads. With 3,000 trees, 4 of those 258 were 0.5-1.6%
+  slower, which is why it uses 12,000. A first version filtered by road class (only
+  secondary-and-up beyond 3 km of both ends, only primary-and-up beyond 12 km) was 21%
+  slower on Stratford to Brantford and read 2,700 blocks for Hamilton to Pearson. Reach
+  fixed both. Foot and bike use the same reach: a 30 km ride Scarborough to Etobicoke
+  settles 11.9k vertices (673 reads), a 30 km walk 20.2k (2,600 reads). Plain A* ran out
+  of the 1 MB node table on both. Random pairs up to ~30 km: bike 2 of 160 routes worse
+  (+0.7%, +2.0%), foot 0 of 134. The price: a short walk downtown reads ~60% more
+  blocks (125 to 199), because the reach bands split its vertices across blocks.
+- **Result:** walks the parent chain, emits each edge's polyline (partial at both
+  ends), and builds maneuvers from the arcs at each junction: the turn angle comes from
+  the stored bearings. Steps are emitted for real choices (another way out),
+  for name changes, and for forks onto the same road class. Steps closer than 20 m are
+  merged, and `continue` steps for unnamed or blip names are dropped. Roundabouts
+  count exits that have a way out.
+
+**Memory** (all in the caller's arena, PSRAM): about 10 KB fixed, plus 4,106 B per
+cache block, plus 29.3 B per search node. 64 blocks is the knee for region-wide car
+routes. Total reads over 10 car routes: 16 blocks 17.3k, 32 blocks 6.6k, 64 blocks
+3.1k, 128 blocks 2.5k. `buddy_route_mem_size(64, 16000)` is about 740 KB. The test runs
+in a 1 MB arena, which gives 26k nodes. Stack is under 1 KB, and internal RAM is not
+used.
+
+**Measured** (host test: 1 MB arena, 64-block cache, cold cache. "Reads" are 4 KB SD
+reads for search plus result, snaps excluded. The device estimate assumes 1 ms per read,
+including 2 snaps, plus 10x the Mac's CPU time):
+
+| route | km | min | expansions | nodes | reads (search) | snap reads | est. device |
+|---|---|---|---|---|---|---|---|
+| car London -> Toronto downtown | 194.6 | 121 | 8,156 | 8,323 | 442 (275) | 9 | ~0.46 s |
+| car Waterloo -> Guelph | 28.2 | 32 | 5,465 | 5,552 | 214 (151) | 19 | ~0.24 s |
+| car Queen/Spadina -> Yonge/Bloor | 3.6 | 6 | 1,605 | 1,680 | 60 (47) | 17 | ~0.08 s |
+| foot Union Stn -> Yorkville | 3.3 | 42 | 3,824 | 4,045 | 199 | 40 | ~0.24 s |
+| foot UW -> Laurier | 1.4 | 18 | 687 | 782 | 33 | 18 | ~0.05 s |
+| bike Kitchener -> UW | 5.8 | 22 | 2,253 | 2,415 | 117 | 25 | ~0.14 s |
+| bike Humber Bay -> Jarvis (waterfront) | 10.0 | 38 | 317 | 375 | 44 | 15 | ~0.06 s |
+
+The Mac's CPU time for a whole find, with every block cached, is 0.06-0.6 ms. Even at
+100x slower on the S3, SD reads dominate. Every route matches plain A*'s cost. The bike
+routes run 79% (Spurline and Laurel trails) and 100% (Martin Goodman / Waterfront
+Trail) on cycle infrastructure.
+
+**Not done yet:**
+
+- turn restrictions (OSM `restriction` relations) and turn costs. In-town car routes
+  zig-zag between parallel streets because a turn costs nothing.
+- elevation for bike (SRTM).
+- `destination`/exit-number tags on ramps. Ramps read as "Keep right" with no name.
+- FAT fast-seek. Without it, a seek deep into the 139 MB foot pack walks the FAT chain
+  (see 2.).

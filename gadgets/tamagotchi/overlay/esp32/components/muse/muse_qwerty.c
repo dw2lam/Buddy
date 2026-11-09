@@ -1,10 +1,13 @@
 /*
- * A full keyboard for the round screen, as easy to hit as a watch's can be.
+ * A keyboard for the round screen, as easy to hit as a watch's can be: half
+ * of a QWERTY at a time, so every key is twice the width of a full row's
+ * (~87 px, a phone's key). The arrow key, or a swipe across the keys, turns
+ * to the other half.
  *
- *   q w e r t y u i o p
- *    a s d f g h j k l
- *   ⇧  z x c v b n m  ⌫
- *       123   space   .
+ *     q w e r t        |      y u i o p
+ *     a s d f g        |      h j k l ,
+ *     ⇧ z x c v        |      b n m  ⌫
+ *    123 space →       |     ← space .
  *
  *           ( Done )
  *
@@ -37,7 +40,7 @@
 enum { M_LOWER, M_UPPER, M_DIGITS, M_SYMBOLS, M_COUNT };
 
 /* What a key does when it isn't plain text. */
-enum { K_TEXT, K_SPACER, K_SHIFT, K_BACK, K_DIGITS, K_SYMBOLS, K_LETTERS, K_SPACE, K_DONE };
+enum { K_TEXT, K_SPACER, K_SHIFT, K_BACK, K_DIGITS, K_SYMBOLS, K_LETTERS, K_SPACE, K_DONE, K_HALF };
 
 typedef struct {
     const char *text;   /* typed, and shown */
@@ -49,30 +52,50 @@ typedef struct {
 #define SP(u) { NULL, K_SPACER, u }
 #define END { NULL, 0, 0 }
 
-static const key_t MAPS[M_COUNT][ROWS][MAX_KEYS] = {
+
+/* Halves: keys of 4 units (a fifth of the width). */
+#define H(s) { s, K_TEXT, 4 }
+#define FLIP(t) { t, K_HALF, 4 }
+static const key_t HALVES[M_COUNT][2][ROWS][MAX_KEYS] = {
     [M_LOWER] = {
-        { T("q"), T("w"), T("e"), T("r"), T("t"), T("y"), T("u"), T("i"), T("o"), T("p"), END },
-        { SP(1), T("a"), T("s"), T("d"), T("f"), T("g"), T("h"), T("j"), T("k"), T("l"), SP(1), END },
-        { { NULL, K_SHIFT, 3 }, T("z"), T("x"), T("c"), T("v"), T("b"), T("n"), T("m"), { NULL, K_BACK, 3 }, END },
-        { SP(3), { "123", K_DIGITS, 3 }, { "space", K_SPACE, 9 }, T("."), SP(3), END },
+        { { H("q"), H("w"), H("e"), H("r"), H("t"), END },
+          { H("a"), H("s"), H("d"), H("f"), H("g"), END },
+          { { NULL, K_SHIFT, 4 }, H("z"), H("x"), H("c"), H("v"), END },
+          { SP(1), { "123", K_DIGITS, 4 }, { "space", K_SPACE, 10 }, FLIP(LV_SYMBOL_RIGHT), SP(1), END } },
+        { { H("y"), H("u"), H("i"), H("o"), H("p"), END },
+          { H("h"), H("j"), H("k"), H("l"), H(","), END },
+          { H("b"), H("n"), H("m"), { NULL, K_BACK, 8 }, END },
+          { SP(1), FLIP(LV_SYMBOL_LEFT), { "space", K_SPACE, 10 }, H("."), SP(1), END } },
     },
     [M_UPPER] = {
-        { T("Q"), T("W"), T("E"), T("R"), T("T"), T("Y"), T("U"), T("I"), T("O"), T("P"), END },
-        { SP(1), T("A"), T("S"), T("D"), T("F"), T("G"), T("H"), T("J"), T("K"), T("L"), SP(1), END },
-        { { NULL, K_SHIFT, 3 }, T("Z"), T("X"), T("C"), T("V"), T("B"), T("N"), T("M"), { NULL, K_BACK, 3 }, END },
-        { SP(3), { "123", K_DIGITS, 3 }, { "space", K_SPACE, 9 }, T("."), SP(3), END },
+        { { H("Q"), H("W"), H("E"), H("R"), H("T"), END },
+          { H("A"), H("S"), H("D"), H("F"), H("G"), END },
+          { { NULL, K_SHIFT, 4 }, H("Z"), H("X"), H("C"), H("V"), END },
+          { SP(1), { "123", K_DIGITS, 4 }, { "space", K_SPACE, 10 }, FLIP(LV_SYMBOL_RIGHT), SP(1), END } },
+        { { H("Y"), H("U"), H("I"), H("O"), H("P"), END },
+          { H("H"), H("J"), H("K"), H("L"), H(","), END },
+          { H("B"), H("N"), H("M"), { NULL, K_BACK, 8 }, END },
+          { SP(1), FLIP(LV_SYMBOL_LEFT), { "space", K_SPACE, 10 }, H("."), SP(1), END } },
     },
     [M_DIGITS] = {
-        { T("1"), T("2"), T("3"), T("4"), T("5"), T("6"), T("7"), T("8"), T("9"), T("0"), END },
-        { SP(1), T("-"), T("/"), T(":"), T(";"), T("("), T(")"), T("$"), T("&"), T("@"), SP(1), END },
-        { { "#+=", K_SYMBOLS, 3 }, T("."), T(","), T("?"), T("!"), T("'"), T("\""), T("_"), { NULL, K_BACK, 3 }, END },
-        { SP(3), { "ABC", K_LETTERS, 3 }, { "space", K_SPACE, 9 }, T("."), SP(3), END },
+        { { H("1"), H("2"), H("3"), H("4"), H("5"), END },
+          { H("-"), H("/"), H(":"), H(";"), H("("), END },
+          { { "#+=", K_SYMBOLS, 4 }, H("."), H(","), H("?"), H("!"), END },
+          { SP(1), { "ABC", K_LETTERS, 4 }, { "space", K_SPACE, 10 }, FLIP(LV_SYMBOL_RIGHT), SP(1), END } },
+        { { H("6"), H("7"), H("8"), H("9"), H("0"), END },
+          { H(")"), H("$"), H("&"), H("@"), H("\""), END },
+          { H("'"), H("_"), H("%"), { NULL, K_BACK, 8 }, END },
+          { SP(1), FLIP(LV_SYMBOL_LEFT), { "space", K_SPACE, 10 }, H("."), SP(1), END } },
     },
     [M_SYMBOLS] = {
-        { T("["), T("]"), T("{"), T("}"), T("#"), T("%"), T("^"), T("*"), T("+"), T("="), END },
-        { SP(1), T("_"), T("\\"), T("|"), T("~"), T("<"), T(">"), T("`"), T("\xC2\xB0"), T("\xE2\x80\xA2"), SP(1), END },
-        { { "123", K_DIGITS, 3 }, T("."), T(","), T("?"), T("!"), T("'"), T("\""), T("@"), { NULL, K_BACK, 3 }, END },
-        { SP(3), { "ABC", K_LETTERS, 3 }, { "space", K_SPACE, 9 }, T("."), SP(3), END },
+        { { H("["), H("]"), H("{"), H("}"), H("#"), END },
+          { H("_"), H("\\"), H("|"), H("~"), H("<"), END },
+          { { "123", K_DIGITS, 4 }, H("^"), H("*"), H("+"), H("="), END },
+          { SP(1), { "ABC", K_LETTERS, 4 }, { "space", K_SPACE, 10 }, FLIP(LV_SYMBOL_RIGHT), SP(1), END } },
+        { { H(">"), H("`"), H("\xC2\xB0"), H("\xE2\x80\xA2"), H("="), END },
+          { H("@"), H("!"), H("?"), H("'"), H("\""), END },
+          { H("."), H(","), H("%"), { NULL, K_BACK, 8 }, END },
+          { SP(1), FLIP(LV_SYMBOL_LEFT), { "space", K_SPACE, 10 }, H("."), SP(1), END } },
     },
 };
 
@@ -85,7 +108,9 @@ typedef struct {
 static lv_obj_t *s_kb, *s_ta, *s_bubble, *s_bubble_lbl, *s_done;
 static slot_t s_slots[ROWS][MAX_KEYS];
 static int s_count[ROWS];
-static int s_mode;
+static int s_mode, s_half;          /* the half showing: 0 left, 1 right */
+static lv_point_t s_press_at;
+static bool s_swiped;               /* this press turned the half: it types nothing */
 static bool s_shift_once, s_caps, s_password;
 static uint32_t s_shift_ms, s_space_ms;
 static slot_t *s_down;          /* under the finger now */
@@ -120,7 +145,7 @@ static void build_mode(int mode)
         int n = 0;
         float x = 0;
         int cy = r * ROW_PITCH + ROW_PITCH / 2;
-        for (const key_t *k = MAPS[mode][r]; k->units; k++) {
+        for (const key_t *k = HALVES[mode][s_half][r]; k->units; k++) {
             float w = k->units * unit;
             if (k->kind != K_SPACER) {
                 slot_t *s = &s_slots[r][n++];
@@ -139,7 +164,7 @@ static void build_mode(int mode)
                 if (k->kind == K_SHIFT) t = s_caps ? LV_SYMBOL_UP LV_SYMBOL_UP : LV_SYMBOL_UP;
                 if (k->kind == K_BACK) t = LV_SYMBOL_BACKSPACE;
                 lv_label_set_text(s->label, t);
-                bool small = k->kind != K_TEXT;
+                bool small = k->kind != K_TEXT && k->kind != K_HALF;
                 lv_obj_set_style_text_font(s->label, bui_font(small ? BUI_SUBHEADLINE : BUI_TITLE), 0);
                 lv_obj_center(s->label);
                 paint(s, false);
@@ -268,6 +293,10 @@ static void type(slot_t *s)
         set_mode_keep(M_LOWER);
         break;
     case K_DONE: lv_obj_send_event(s_kb, LV_EVENT_READY, NULL); break;
+    case K_HALF:
+        s_half ^= 1;
+        build_mode(s_mode);
+        break;
     default: break;
     }
 }
@@ -279,6 +308,26 @@ static void on_touch(lv_event_t *e)
     if (!in) return;
     lv_point_t p;
     lv_indev_get_point(in, &p);
+    if (code == LV_EVENT_PRESSED) {
+        s_press_at = p;
+        s_swiped = false;
+    }
+    if (code == LV_EVENT_PRESSING && !s_swiped) {
+        int dx = p.x - s_press_at.x, dy = p.y - s_press_at.y;
+        if (LV_ABS(dx) > 46 && LV_ABS(dx) > 2 * LV_ABS(dy)) {
+            /* A swipe across the keys: the other half, typing nothing. */
+            s_swiped = true;
+            if (s_down) paint(s_down, false);
+            s_down = NULL;
+            lv_timer_pause(s_repeat);
+            s_half = dx < 0 ? 1 : 0;
+            build_mode(s_mode);
+            return;
+        }
+    }
+    if (s_swiped) {
+        return;
+    }
     if (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING) {
         slot_t *s = key_at(&p);
         if (s == s_down) return;
@@ -297,6 +346,7 @@ static void on_touch(lv_event_t *e)
         return;
     }
     if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        if (s_swiped) return;
         slot_t *s = s_down;
         s_down = NULL;
         lv_timer_pause(s_repeat);
@@ -380,6 +430,7 @@ void muse_qwerty_reset(lv_obj_t *kb, bool password)
     s_password = password;
     s_shift_once = s_caps = false;
     s_space_ms = 0;
+    s_half = 0;
     build_mode(M_LOWER);
 }
 
