@@ -199,7 +199,50 @@ def power():
     line(d, [(24, 7), (24, 24)], 2.8)
     return im
 
-SMALL = [('speaker', speaker), ('speaker_off', speaker_off), ('mic_line', mic_line), ('power', power)]
+def wifi():
+    im, d = canvas()
+    for r in (9, 17, 25):
+        arc(d, 24, 38, r, 225, 315, 3.2)
+    circle(d, 24, 38, 3.4)
+    return im
+
+def moon():
+    im, d = canvas()
+    circle(d, 24, 24, 16)
+    circle(d, 32, 17, 14, OFF)
+    return im
+
+def airplay():
+    im, d = canvas()
+    # a screen, open at the bottom, over a triangle
+    line(d, [(15, 33), (8, 33), (8, 9), (40, 9), (40, 33), (33, 33)], 2.8)
+    poly(d, [(24, 27), (35, 41), (13, 41)])
+    return im
+
+def aod():
+    im, d = canvas()
+    ring(d, 24, 24, 17, 2.8)
+    line(d, [(24, 13), (24, 24), (31, 28)], 2.8)
+    return im
+
+def torch():
+    im, d = canvas()
+    poly(d, [(14, 6), (34, 6), (34, 12), (29, 20), (19, 20), (14, 12)])
+    rrect(d, 19, 20, 29, 43, 3)
+    circle(d, 24, 28, 2.2, OFF)
+    return im
+
+def sun():
+    im, d = canvas()
+    circle(d, 24, 24, 7.5)
+    for a in range(0, 360, 45):
+        x, y = 24 + 12.5 * math.cos(math.radians(a)), 24 + 12.5 * math.sin(math.radians(a))
+        x2, y2 = 24 + 17.5 * math.cos(math.radians(a)), 24 + 17.5 * math.sin(math.radians(a))
+        line(d, [(x, y), (x2, y2)], 2.8)
+    return im
+
+SMALL = [('speaker', speaker), ('speaker_off', speaker_off), ('mic_line', mic_line), ('power', power),
+         ('wifi', wifi), ('moon', moon), ('airplay', airplay), ('aod', aod), ('torch', torch), ('sun', sun)]
 SMALL_PX = 28
 
 GLYPHS = [('mic', mic), ('notes', notes), ('music', music), ('map', maps), ('chat', chat),
