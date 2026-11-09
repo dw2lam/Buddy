@@ -96,12 +96,12 @@ static const char *l_motion(int i, char *b, size_t n) { (void)b; (void)n; return
 static int n_skin(void) { return 2; }
 static const char *l_skin(int i, char *b, size_t n) { (void)b; (void)n; return buddy_avatar_skin_name(i); }
 
-static int n_clock(void) { return 3; }
+static int n_clock(void) { return 4; }
 static const char *l_clock(int i, char *b, size_t n)
 {
     (void)b; (void)n;
-    static const char *const N[] = { "Off", "Time", "Time and date" };
-    return N[i < 0 || i > 2 ? 0 : i];
+    static const char *const N[] = { "Off", "Time", "Time and date", "Date" };
+    return N[i < 0 || i > 3 ? 0 : i];
 }
 
 static int n_onoff(void) { return 2; }

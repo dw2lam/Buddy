@@ -1,9 +1,17 @@
 #include "buddy_avatar.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
+#ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
+#define scratch_calloc(n, size) heap_caps_calloc(n, size, MALLOC_CAP_SPIRAM)
+#define scratch_free(p) heap_caps_free(p)
+#else
+#define scratch_calloc(n, size) calloc(n, size)
+#define scratch_free(p) free(p)
+#endif
 
 #define N 240               /* outline vertices */
 #define MAX_X 16            /* crossings per row: tufts add them */
@@ -165,9 +173,9 @@ static void hop(buddy_avatar_t *a, float len, float height);
 static void build_fur(buddy_avatar_t *a)
 {
     /* Only while the texture is made: in PSRAM, not 8 KB of internal RAM for good. */
-    int16_t (*acc)[FUR] = heap_caps_calloc(FUR * FUR, sizeof(int16_t), MALLOC_CAP_SPIRAM);
+    int16_t (*acc)[FUR] = scratch_calloc(FUR * FUR, sizeof(int16_t));
     if (!acc) {
-        memset(a->fur, 128, sizeof(a->fur));
+        memset(a->fur, 128, FUR * FUR);
         return;
     }
     for (int i = 0; i < 1400; i++) {
@@ -183,7 +191,7 @@ static void build_fur(buddy_avatar_t *a)
             a->fur[y][x] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
         }
     }
-    heap_caps_free(acc);
+    scratch_free(acc);
 }
 
 void buddy_avatar_set_type(buddy_avatar_t *a, int type)
@@ -552,10 +560,14 @@ static void shade_span(const buddy_avatar_t *a, uint16_t *row, int rx0, int x_fr
     /* Light from the upper left: a planar term and a dome falling off outwards. */
     float base = 0.60f - 0.20f * v - 0.20f * v * v;
     float u0 = ((float)x_from + 0.5f - a->cx) * inv / a->sx, du = inv / a->sx;
-    /* L(x) = base - 0.17u - 0.20u^2, by forward differences in 1/65536. */
-    int32_t L = (int32_t)((base - 0.17f * u0 - 0.20f * u0 * u0) * 65536);
-    int32_t d1 = (int32_t)((-0.17f * du - 0.20f * (2 * u0 * du + du * du)) * 65536);
-    int32_t d2 = (int32_t)(-0.40f * du * du * 65536);
+    /* L(x) = base - 0.17u - 0.20u^2, by forward differences in 1/2^24 (the
+     * LUT index is L >> 16). Finer than that and the steps' rounding builds up
+     * along a long span: its far end comes out darker than the same pixel in a
+     * short one, a seam where one span splits in two (a star's legs). */
+    const float ONE = 16777216.0f;
+    int32_t L = (int32_t)lroundf((base - 0.17f * u0 - 0.20f * u0 * u0) * ONE);
+    int32_t d1 = (int32_t)lroundf((-0.17f * du - 0.20f * (2 * u0 * du + du * du)) * ONE);
+    int32_t d2 = (int32_t)lroundf(-0.40f * du * du * ONE);
 
     /* Soft specular, only where its circle reaches this row. */
     float hr = 0.62f * a->R, hy = (float)y + 0.5f - a->hi_y;
@@ -575,12 +587,12 @@ static void shade_span(const buddy_avatar_t *a, uint16_t *row, int rx0, int x_fr
     int fur_y = (y - (int)a->cy) & (FUR - 1), fur_x = (int)a->cx;
     const uint8_t *fr = a->fur[fur_y];
     int rim = (int)(0.09f * a->R) * 16 + 16;
-    int32_t rim_k = (int32_t)(0.20f * 65536) / rim;
+    int32_t rim_k = (int32_t)(0.20f * ONE) / rim;
     /* Most of a span is deep inside it: no coverage or rim to work out there. */
     int core0 = (left + rim) / 16 + 2, core1 = (right - rim) / 16 - 2;
     uint16_t *out = row - rx0;
     const uint16_t *lut = a->lut;
-    int fur_k = fuzzy ? 78 : 0;
+    int fur_k = fuzzy ? 78 << 8 : 0;
     int x = x_from;
     /* Jump to the first pixel asked for: the same sum the steps would give. */
     if (x < rx0) {
@@ -597,7 +609,7 @@ static void shade_span(const buddy_avatar_t *a, uint16_t *row, int rx0, int x_fr
             int end = core1 < x_to ? core1 : x_to;
             if (hx0 > x && hx0 - 1 < end) end = hx0 - 1;
             for (; x <= end; x++) {
-                int i = ((L + ((int32_t)fr[(x - fur_x) & (FUR - 1)] - 128) * fur_k) >> 8) + by[x & 3] - 4;
+                int i = ((L + ((int32_t)fr[(x - fur_x) & (FUR - 1)] - 128) * fur_k) >> 16) + by[x & 3] - 4;
                 L += d1;
                 d1 += d2;
                 out[x] = lut[i];
@@ -610,18 +622,18 @@ static void shade_span(const buddy_avatar_t *a, uint16_t *row, int rx0, int x_fr
         if (in_spec) {
             float dx = (float)x + 0.5f - a->hi_x;
             float s = 1 - (dx * dx + hy * hy) * h_inv;
-            if (s > 0) l += (int32_t)(s * s * s * spec * 65536);
+            if (s > 0) l += (int32_t)(s * s * s * spec * ONE);
         }
         l += ((int32_t)fr[(x - fur_x) & (FUR - 1)] - 128) * fur_k;
         if (in_core) {
-            out[x] = lut[(l >> 8) + by[x & 3] - 4];
+            out[x] = lut[(l >> 16) + by[x & 3] - 4];
             x++;
             continue;
         }
         /* A back light along the edge keeps the outline on black. */
         int de = px_edge(x, left, right);
         if (de < rim) l += (rim - de) * rim_k;
-        uint16_t c = lut[(l >> 8) + by[x & 3] - 4];
+        uint16_t c = lut[(l >> 16) + by[x & 3] - 4];
         /* Coverage at the two edges, in 1/16 px against ramps in 1/8 px. */
         int px16 = x * 16 + 8;
         int cl = ((px16 - left) * 128) / wl + 128;

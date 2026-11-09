@@ -422,7 +422,7 @@ index ed115e8..f396e49 100644
  float muse_audio_dbfs(const int16_t *mono, size_t frames);
  
 diff --git a/esp32/components/muse/muse_input.c b/esp32/components/muse/muse_input.c
-index 7c579bb..9ec634e 100644
+index 7c579bb..6dae7c4 100644
 --- a/esp32/components/muse/muse_input.c
 +++ b/esp32/components/muse/muse_input.c
 @@ -15,15 +15,27 @@
@@ -511,7 +511,7 @@ index 7c579bb..9ec634e 100644
  static bool console_command(char *line, bool whole)
  {
      if (whole && s_console_hook && s_console_hook(line)) {
-@@ -880,6 +929,259 @@ static bool console_command(char *line, bool whole)
+@@ -880,6 +929,266 @@ static bool console_command(char *line, bool whole)
          return true;
      }
  #endif
@@ -610,6 +610,13 @@ index 7c579bb..9ec634e 100644
 +        /* Bench: every frame redraws the whole screen, as a sliding page does. */
 +        extern volatile int muse_ui_bench_full;
 +        muse_ui_bench_full = line[5] - '0';
++        return true;
++    }
++    if (!strncmp(line, "wx.hide=", 8)) {
++        extern void muse_weather_bench_hide(int bits);
++        muse_board->display_lock(-1);
++        muse_weather_bench_hide(atoi(line + 8));
++        muse_board->display_unlock();
 +        return true;
 +    }
 +    if (!strncmp(line, "sleep=", 6)) {
@@ -771,7 +778,7 @@ index 7c579bb..9ec634e 100644
      if (!strcmp(line, "status")) {
          size_t cap = 1024;   /* long SSID, host and VM names escaped: past 512 */
          char *json = heap_caps_malloc(cap, MUSE_BIG_CAPS);
-@@ -922,6 +1224,14 @@ static bool console_command(char *line, bool whole)
+@@ -922,6 +1231,14 @@ static bool console_command(char *line, bool whole)
          muse_ui_bench_demo(!strcmp(line, "ui.demo=1"));
          return true;
      }
@@ -1255,10 +1262,10 @@ index 44174f5..23e239d 100644
  {
      s.text_size = clampi(size, MUSE_TEXT_SMALL, MUSE_TEXT_LARGE);
 diff --git a/esp32/components/muse/muse_settings.h b/esp32/components/muse/muse_settings.h
-index da6acf0..4f6aa41 100644
+index da6acf0..ca6684c 100644
 --- a/esp32/components/muse/muse_settings.h
 +++ b/esp32/components/muse/muse_settings.h
-@@ -62,6 +62,52 @@ int muse_settings_sleep_s(void);        /* 0 = never */
+@@ -62,6 +62,56 @@ int muse_settings_sleep_s(void);        /* 0 = never */
  /* Reply text size on small screens with full-screen replies. */
  enum { MUSE_TEXT_SMALL, MUSE_TEXT_MEDIUM, MUSE_TEXT_LARGE };
  int muse_settings_text_size(void);
@@ -1300,9 +1307,13 @@ index da6acf0..4f6aa41 100644
 +int muse_settings_wake_motion(void);
 +/* AirPlay receiver on (Music app). Off by default: it costs RAM and power. */
 +int muse_settings_airplay(void);
-+/* The face's clock: 0 off, 1 the time, 2 the time and date. */
++/* The face's clock: 0 off, 1 the time, 2 the time and date, 3 the date. */
 +int muse_settings_clock(void);
 +void muse_settings_set_clock(int i);
++/* The clock setting as two switches. */
++static inline bool muse_settings_clock_time(void) { int c = muse_settings_clock(); return c == 1 || c == 2; }
++static inline bool muse_settings_clock_date(void) { int c = muse_settings_clock(); return c == 2 || c == 3; }
++static inline void muse_settings_set_clock_parts(bool time, bool date) { muse_settings_set_clock(time ? (date ? 2 : 1) : (date ? 3 : 0)); }
 +/* The face's weather complication: 0 off, 1 on. */
 +int muse_settings_wx_comp(void);
 +void muse_settings_set_wx_comp(int i);
@@ -2124,7 +2135,7 @@ index 394a4fc..b7b554b 100644
  /* Bench screenshots: opens a settings page by name ("home", "wifi", "muse",
   * "ble", "sound", "sleep", "battery", "power") on the next tick. */
 diff --git a/esp32/components/muse/muse_ui.c b/esp32/components/muse/muse_ui.c
-index 2d617ea..b8fe712 100644
+index 2d617ea..a4bef74 100644
 --- a/esp32/components/muse/muse_ui.c
 +++ b/esp32/components/muse/muse_ui.c
 @@ -14,6 +14,14 @@
@@ -2568,7 +2579,7 @@ index 2d617ea..b8fe712 100644
 +    s_big_y_base = s_big_y;
 +    s_date_lbl = bui_text(face, BUI_FOOTNOTE, bui_accent(), "");
 +    lv_obj_set_style_text_letter_space(s_date_lbl, 1, 0);
-+    lv_obj_align(s_date_lbl, LV_ALIGN_TOP_MID, 0, 34);
++    lv_obj_align(s_date_lbl, LV_ALIGN_TOP_MID, 0, 26);
 +    s_clock_lbl = lv_label_create(face);
 +    lv_obj_set_style_text_font(s_clock_lbl, bui_numerals_font_m(), 0);
 +    lv_obj_set_style_text_color(s_clock_lbl, lv_color_white(), 0);
@@ -3004,7 +3015,7 @@ index 2d617ea..b8fe712 100644
  void muse_ui_bench_page(bool settings)
  {
      s_bench_page = settings ? 1 : 0;   /* applied in the LVGL task */
-@@ -2088,13 +2481,238 @@ void muse_ui_request_snapshot(void)
+@@ -2088,13 +2481,251 @@ void muse_ui_request_snapshot(void)
      s_snapshot = true;
  }
  
@@ -3057,16 +3068,21 @@ index 2d617ea..b8fe712 100644
 +
 +/* The face's clock, date and weather, once a second. Hidden while the face
 + * is edited (the editor's names are up there). Muse steps down for the clock. */
++static float s_extras_next;
++
++void muse_ui_face_extras_changed(void) { s_extras_next = 0; }
++
 +static void update_face_extras(float now)
 +{
-+    static float next;
-+    if (!s_clock_lbl || now < next) return;
-+    next = now + 1;
++    if (!s_clock_lbl || now < s_extras_next) return;
++    s_extras_next = now + 1;
 +    muse_clock_tick();
 +    int clock = muse_settings_clock();
 +    struct tm tm;
 +    bool have = muse_clock_now(&tm);
-+    bool show_clock = clock && have && !s_edit;
++    bool show_time = (clock == 1 || clock == 2) && have && !s_edit;
++    bool show_date = (clock == 2 || clock == 3) && have && !s_edit;
++    bool show_clock = show_time || show_date;
 +    if (show_clock) {
 +        char t[16], d[24];
 +        int h = tm.tm_hour % 12 ? tm.tm_hour % 12 : 12;
@@ -3077,15 +3093,23 @@ index 2d617ea..b8fe712 100644
 +        if (strcmp(lv_label_get_text(s_date_lbl), d)) lv_label_set_text(s_date_lbl, d);
 +        lv_obj_set_style_text_color(s_date_lbl, lv_color_hex(bui_accent()), 0);
 +    }
-+    lv_obj_set_flag(s_clock_lbl, LV_OBJ_FLAG_HIDDEN, !show_clock);
-+    lv_obj_set_flag(s_date_lbl, LV_OBJ_FLAG_HIDDEN, !(show_clock && clock == 2));
-+    int y = s_big_y_base + (clock && have ? (clock == 2 ? 34 : 24) : 0);
++    lv_obj_set_flag(s_clock_lbl, LV_OBJ_FLAG_HIDDEN, !show_time);
++    lv_obj_set_flag(s_date_lbl, LV_OBJ_FLAG_HIDDEN, !show_date);
++    /* The date alone takes the time's place. */
++    lv_obj_align(s_date_lbl, LV_ALIGN_TOP_MID, 0, show_time ? 26 : 44);
++    char temp[16];
++    const lv_image_dsc_t *ic = muse_settings_wx_comp() && !s_edit ? muse_weather_now(temp, sizeof(temp)) : NULL;
++    /* Muse sits in the middle of what's left: between the clock (its digits
++     * end near y = 92, the date alone near 62) and the weather (from y = 390),
++     * or where the round screen gets narrow (40 and 430) when either is off.
++     * At rest its middle is near y = 215 (measured: its feet stay at 315,
++     * its top bobs about 115-145). */
++    int top = show_time ? 92 : show_date ? 62 : 40, bottom = ic ? 390 : 430;
++    int y = s_big_y_base + (show_clock || ic ? (top + bottom) / 2 - 215 : 0);
 +    if (y != s_big_y) {
 +        s_big_y = y;
 +        if (!s_edit && s_answer < 0) move_muse(s_canvas_px, s_big_y);
 +    }
-+    char temp[16];
-+    const lv_image_dsc_t *ic = muse_settings_wx_comp() && !s_edit ? muse_weather_now(temp, sizeof(temp)) : NULL;
 +    if (ic) {
 +        lv_image_set_src(s_wx_icon, ic);
 +        if (strcmp(lv_label_get_text(s_wx_lbl), temp)) lv_label_set_text(s_wx_lbl, temp);
@@ -3245,7 +3269,7 @@ index 2d617ea..b8fe712 100644
      }
  #endif
      update_control_hints(muse_state_mode(NULL));
-@@ -2119,6 +2737,11 @@ static void frame_tick(lv_timer_t *timer)
+@@ -2119,6 +2750,11 @@ static void frame_tick(lv_timer_t *timer)
      if (update_sleep()) {
          return;
      }
@@ -3257,7 +3281,7 @@ index 2d617ea..b8fe712 100644
  #if CONFIG_MUSE_VIDEO
      if (muse_video_tick()) {
          muse_menu_close();
-@@ -2133,11 +2756,14 @@ static void frame_tick(lv_timer_t *timer)
+@@ -2133,11 +2769,14 @@ static void frame_tick(lv_timer_t *timer)
      if (s_image_dsc.data) {
          return;   /* the image covers the face */
      }
@@ -3275,7 +3299,7 @@ index 2d617ea..b8fe712 100644
  
      /* Fast attack, slow release keeps the mouth and meter lively but readable. */
      float level = muse_state_level();
-@@ -2161,6 +2787,8 @@ static void frame_tick(lv_timer_t *timer)
+@@ -2161,6 +2800,8 @@ static void frame_tick(lv_timer_t *timer)
      }
  
      update_status(mode, now);
@@ -3284,7 +3308,7 @@ index 2d617ea..b8fe712 100644
  }
  
  esp_err_t muse_ui_start(void)
-@@ -2207,10 +2835,19 @@ esp_err_t muse_ui_start(void)
+@@ -2207,10 +2848,19 @@ esp_err_t muse_ui_start(void)
      build_screen();
      if (s_settings) {
          muse_settings_ui_build(s_settings);
@@ -3304,7 +3328,7 @@ index 2d617ea..b8fe712 100644
      lv_timer_create(frame_tick, muse_board->frame_ms, NULL);
      s_ready = true;
      muse_board->display_unlock();
-@@ -2229,6 +2866,66 @@ void muse_ui_show_face(void)
+@@ -2229,6 +2879,66 @@ void muse_ui_show_face(void)
      lv_tileview_set_tile(s_tv, s_face, muse_board->epaper ? LV_ANIM_OFF : LV_ANIM_ON);
  }
  
@@ -3371,7 +3395,7 @@ index 2d617ea..b8fe712 100644
  void muse_ui_set_swipe_enabled(bool enabled)
  {
      if (!s_tv) {
-@@ -2240,6 +2937,11 @@ void muse_ui_set_swipe_enabled(bool enabled)
+@@ -2240,6 +2950,11 @@ void muse_ui_set_swipe_enabled(bool enabled)
      s_next_settings_tick = 0;
  }
  
@@ -3384,7 +3408,7 @@ index 2d617ea..b8fe712 100644
  {
      s_preview_brightness = pct;
 diff --git a/esp32/components/muse/muse_ui.h b/esp32/components/muse/muse_ui.h
-index a671bbc..1a7018c 100644
+index a671bbc..86bbae9 100644
 --- a/esp32/components/muse/muse_ui.h
 +++ b/esp32/components/muse/muse_ui.h
 @@ -20,6 +20,7 @@
@@ -3395,7 +3419,7 @@ index a671bbc..1a7018c 100644
  #include "sdkconfig.h"
  
  /*
-@@ -30,6 +31,10 @@ esp_err_t muse_ui_start(void);
+@@ -30,6 +31,12 @@ esp_err_t muse_ui_start(void);
  
  /* From any task: the screen has gone dark for sleep (and not yet woken). */
  bool muse_ui_dark(void);
@@ -3403,10 +3427,12 @@ index a671bbc..1a7018c 100644
 +bool muse_ui_dim(void);
 +/* Holds the screen at `pct` (the torch), or -1 to let go. */
 +void muse_ui_brightness_override(int pct);
++/* The face's clock, date or weather switched: show it now, not next second. */
++void muse_ui_face_extras_changed(void);
  
  /* From any task: the face tile is the currently visible tile. */
  bool muse_ui_face_active(void);
-@@ -38,6 +43,19 @@ bool muse_ui_face_active(void);
+@@ -38,6 +45,19 @@ bool muse_ui_face_active(void);
  
  /* Slide back to the face (e.g. when a talk starts). */
  void muse_ui_show_face(void);
@@ -3426,7 +3452,7 @@ index a671bbc..1a7018c 100644
  /* Settings sub-pages turn off the tile swipe so they can use horizontal gestures. */
  void muse_ui_set_swipe_enabled(bool enabled);
  /* Temporarily applies a brightness while a slider is dragged. */
-@@ -58,12 +76,18 @@ void muse_ui_image_hide(void);
+@@ -58,12 +78,18 @@ void muse_ui_image_hide(void);
  /* Watcher camera mode: shows an on-screen shutter hint over the live image. */
  void muse_ui_camera_hint(bool visible);
  

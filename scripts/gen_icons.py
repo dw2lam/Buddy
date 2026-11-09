@@ -220,9 +220,37 @@ def airplay():
     return im
 
 def aod():
+    # a screen kept half lit
+    im, d = canvas()
+    ring(d, 24, 24, 17, 2.8)
+    d.pieslice((u(7), u(7), u(41), u(41)), 90, 270, fill=ON)
+    return im
+
+def clock():
     im, d = canvas()
     ring(d, 24, 24, 17, 2.8)
     line(d, [(24, 13), (24, 24), (31, 28)], 2.8)
+    return im
+
+def calendar():
+    im, d = canvas()
+    rrect(d, 7, 10, 41, 41, 6)
+    rrect(d, 9.8, 18, 38.2, 38.2, 3.6, OFF)
+    line(d, [(16, 6), (16, 12)], 2.8)
+    line(d, [(32, 6), (32, 12)], 2.8)
+    for x in (16, 24, 32):
+        for y in (24, 32):
+            circle(d, x, y, 2.1)
+    return im
+
+def cloud():
+    im, d = canvas()
+    for cx, cy, r in ((17, 28, 8), (26, 21, 10.5), (34, 28, 8)):
+        circle(d, cx, cy, r)
+    rrect(d, 9, 26, 42, 36, 5)
+    for cx, cy, r in ((17, 28, 5.2), (26, 21, 7.7), (34, 28, 5.2)):
+        circle(d, cx, cy, r, OFF)
+    rrect(d, 11.8, 26, 39.2, 33.2, 3, OFF)
     return im
 
 def torch():
@@ -242,7 +270,8 @@ def sun():
     return im
 
 SMALL = [('speaker', speaker), ('speaker_off', speaker_off), ('mic_line', mic_line), ('power', power),
-         ('wifi', wifi), ('moon', moon), ('airplay', airplay), ('aod', aod), ('torch', torch), ('sun', sun)]
+         ('wifi', wifi), ('moon', moon), ('airplay', airplay), ('aod', aod), ('torch', torch), ('sun', sun),
+         ('clock', clock), ('calendar', calendar), ('cloud', cloud)]
 SMALL_PX = 28
 
 GLYPHS = [('mic', mic), ('notes', notes), ('music', music), ('map', maps), ('chat', chat),
