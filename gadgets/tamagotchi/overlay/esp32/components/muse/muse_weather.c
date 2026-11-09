@@ -10,6 +10,7 @@
  * set up. It refreshes every half hour while the screen is on.
  */
 #include "muse_weather.h"
+#include "muse_locate.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -27,14 +28,21 @@
 
 /* ---- the data ---- */
 
+/* GPS, else the Wi-Fi fix (muse_locate.c) while it's recent; the weather
+ * falls back to the IP address's place without either. */
 static bool gps_location(double *lat, double *lon)
 {
     buddy_gps_status_t g;
     buddy_gps_status(&g);
-    if (!g.fix.valid) return false;
-    *lat = g.fix.lat;
-    *lon = g.fix.lon;
-    return true;
+    if (g.fix.valid) {
+        *lat = g.fix.lat;
+        *lon = g.fix.lon;
+        return true;
+    }
+    muse_locate_request();
+    int age;
+    float acc;
+    return muse_locate_get(lat, lon, &acc, &age) && age < 3 * 3600 && acc < 2000;   /* else the IP's place */
 }
 
 static bool online(void) { return muse_wifi_connected(); }

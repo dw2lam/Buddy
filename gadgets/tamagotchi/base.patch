@@ -47,7 +47,7 @@ index fbd0e26..ae88a41 100644
  static const uint8_t BAYER4[4][4] = {
      { 0, 8, 2, 10 },
 diff --git a/esp32/components/muse/CMakeLists.txt b/esp32/components/muse/CMakeLists.txt
-index 5c89865..e5e3489 100644
+index 5c89865..398b508 100644
 --- a/esp32/components/muse/CMakeLists.txt
 +++ b/esp32/components/muse/CMakeLists.txt
 @@ -44,7 +44,7 @@ if(CONFIG_MUSE_ENABLED)
@@ -55,7 +55,7 @@ index 5c89865..e5e3489 100644
          list(APPEND embed "eink/fonts/montserrat.ttf" "eink/fonts/symbols.ttf" "eink/fonts/unscii.ttf")
      else()
 -        list(APPEND srcs "muse_ui.c" "muse_menu.c" "muse_settings_ui.c" "muse_keypad.c" "muse_lv_mem.c")
-+        list(APPEND srcs "muse_pixel_buddy.c" "muse_media.c" "muse_buttons.c" "muse_drawer.c" "muse_face_edit.c" "muse_airplay.c" "muse_weather.c" "muse_apps.c" "muse_ui.c" "muse_menu.c" "muse_settings_ui.c" "muse_keypad.c" "muse_qwerty.c" "muse_quick.c" "muse_reply.c" "muse_map.c" "muse_boot.c" "muse_sdrecv.c" "muse_clock.c" "muse_lv_mem.c")
++        list(APPEND srcs "muse_pixel_buddy.c" "muse_media.c" "muse_buttons.c" "muse_drawer.c" "muse_face_edit.c" "muse_airplay.c" "muse_weather.c" "muse_apps.c" "muse_ui.c" "muse_menu.c" "muse_settings_ui.c" "muse_keypad.c" "muse_qwerty.c" "muse_quick.c" "muse_reply.c" "muse_map.c" "muse_boot.c" "muse_sdrecv.c" "muse_locate.c" "muse_clock.c" "muse_lv_mem.c")
      endif()
      if(CONFIG_MUSE_HATCH)
          list(APPEND srcs "muse_chat.c" "muse_account_api.c" "muse_chat_session.cpp")
@@ -715,7 +715,7 @@ index 256b5b2..6b7cdb9 100644
  {
      post(CMD_TEXT_CANCEL, 0);
 diff --git a/esp32/components/muse/muse_input.c b/esp32/components/muse/muse_input.c
-index 7c579bb..6f19a3d 100644
+index 7c579bb..eee14db 100644
 --- a/esp32/components/muse/muse_input.c
 +++ b/esp32/components/muse/muse_input.c
 @@ -15,15 +15,27 @@
@@ -746,15 +746,16 @@ index 7c579bb..6f19a3d 100644
  #include "esp_log.h"
  #include "freertos/task.h"
  #include "sdkconfig.h"
-@@ -41,6 +53,7 @@
+@@ -41,6 +53,8 @@
  #include "muse_mem.h"
  #include "muse_menu.h"
  #include "muse_settings.h"
 +#include "muse_sdrecv.h"
++#include "muse_locate.h"
  #if !CONFIG_MUSE_UI_FREEINK
  #include "muse_settings_ui.h"   /* LVGL only; e-paper builds use FreeInk */
  #endif
-@@ -448,6 +461,31 @@ static void check_sleep(void)
+@@ -448,6 +462,31 @@ static void check_sleep(void)
      }
  }
  
@@ -786,7 +787,7 @@ index 7c579bb..6f19a3d 100644
  static void set_cpu_low(bool low)
  {
  #if CONFIG_PM_ENABLE
-@@ -710,6 +748,7 @@ static void input_task(void *arg)
+@@ -710,6 +749,7 @@ static void input_task(void *arg)
          }
  
          TickType_t now = xTaskGetTickCount();
@@ -794,7 +795,7 @@ index 7c579bb..6f19a3d 100644
          if (now - checked >= pdMS_TO_TICKS(SLEEP_CHECK_MS)) {
              checked = now;
              check_sleep();
-@@ -843,6 +882,17 @@ static void set_face(const char *name)
+@@ -843,6 +883,17 @@ static void set_face(const char *name)
   * Console-only commands; false for setup commands. Their buffers are taken
   * per command: without PSRAM, static ones would hold internal RAM for good.
   */
@@ -812,7 +813,7 @@ index 7c579bb..6f19a3d 100644
  static bool console_command(char *line, bool whole)
  {
      if (whole && s_console_hook && s_console_hook(line)) {
-@@ -880,6 +930,301 @@ static bool console_command(char *line, bool whole)
+@@ -880,6 +931,311 @@ static bool console_command(char *line, bool whole)
          return true;
      }
  #endif
@@ -907,6 +908,16 @@ index 7c579bb..6f19a3d 100644
 +            if (muse_sdrecv_start(&port, token)) printf("@serve %s %u %s\n", w.ip, port, token);
 +            else printf("@serve failed (Wi-Fi?)\n");
 +        }
++        fflush(stdout);
++        return true;
++    }
++    if (!strcmp(line, "locate")) {
++        double la, lo;
++        float acc;
++        int age;
++        muse_locate_request();
++        if (muse_locate_get(&la, &lo, &acc, &age)) printf("@locate %.5f,%.5f within %.0f m, %d s old\n", la, lo, (double)acc, age);
++        else printf("@locate none yet\n");
 +        fflush(stdout);
 +        return true;
 +    }
@@ -1114,7 +1125,7 @@ index 7c579bb..6f19a3d 100644
      if (!strcmp(line, "status")) {
          size_t cap = 1024;   /* long SSID, host and VM names escaped: past 512 */
          char *json = heap_caps_malloc(cap, MUSE_BIG_CAPS);
-@@ -922,6 +1267,14 @@ static bool console_command(char *line, bool whole)
+@@ -922,6 +1278,14 @@ static bool console_command(char *line, bool whole)
          muse_ui_bench_demo(!strcmp(line, "ui.demo=1"));
          return true;
      }
@@ -1163,6 +1174,34 @@ index f86abd5..b89efee 100644
  
  #define TAP_MS 1000    /* a second tap on the same key within this steps to its next character */
  #define HOLD_MS 600    /* holding a letter key this long types its digit */
+diff --git a/esp32/components/muse/muse_link.c b/esp32/components/muse/muse_link.c
+index 8703545..1fb0e1c 100644
+--- a/esp32/components/muse/muse_link.c
++++ b/esp32/components/muse/muse_link.c
+@@ -280,6 +280,11 @@ int muse_wifi_scan_results(muse_wifi_ap_t *out, int max, uint32_t *gen)
+     return 0;
+ }
+ 
++int muse_wifi_scan_bssids(muse_wifi_bssid_t *out, int max)
++{
++    return s_ops && s_ops->wifi_scan_bssids ? s_ops->wifi_scan_bssids(out, max) : -1;
++}
++
+ int muse_wifi_saved(muse_wifi_saved_t *out, int max)
+ {
+     return s_ops && s_ops->wifi_saved ? s_ops->wifi_saved(out, max) : 0;
+diff --git a/esp32/components/muse/muse_link.h b/esp32/components/muse/muse_link.h
+index 416130d..061f666 100644
+--- a/esp32/components/muse/muse_link.h
++++ b/esp32/components/muse/muse_link.h
+@@ -56,6 +56,7 @@ typedef struct {
+     esp_err_t (*wifi_scan)(void);
+     bool (*wifi_scanning)(void);
+     int (*wifi_scan_results)(muse_wifi_ap_t *out, int max, uint32_t *gen);
++    int (*wifi_scan_bssids)(muse_wifi_bssid_t *out, int max);   /* muse_wifi_scan_bssids */
+     void (*ble_apply)(void);                      /* BLE phone setup setting changed */
+     bool (*ble_started)(void);
+     bool (*hatch_linked)(void);                   /* paired to a Hatch account */
 diff --git a/esp32/components/muse/muse_menu.c b/esp32/components/muse/muse_menu.c
 index 5a330b4..1e1e959 100644
 --- a/esp32/components/muse/muse_menu.c
@@ -4081,6 +4120,27 @@ index 81fc817..00d6463 100644
 +void muse_voice_send_text(const char *text);
 +void muse_voice_stop_waiting(void);
 +void muse_voice_quiet_tap(void);
+diff --git a/esp32/components/muse/muse_wifi.h b/esp32/components/muse/muse_wifi.h
+index 773547f..0575797 100644
+--- a/esp32/components/muse/muse_wifi.h
++++ b/esp32/components/muse/muse_wifi.h
+@@ -81,6 +81,16 @@ esp_err_t muse_wifi_scan(void);
+ bool muse_wifi_scanning(void);
+ /* Copies the latest results (strongest first); *gen changes when they do. */
+ int muse_wifi_scan_results(muse_wifi_ap_t *out, int max, uint32_t *gen);
++/* For positioning: every access point heard, by BSSID, with its signal; nomap
++ * when it asks not to be mapped (_nomap, hidden). A scan of its own (a couple
++ * of seconds); -1 if the radio was busy. */
++typedef struct {
++    uint8_t bssid[6];
++    int8_t rssi;
++    uint8_t channel;
++    bool nomap;
++} muse_wifi_bssid_t;
++int muse_wifi_scan_bssids(muse_wifi_bssid_t *out, int max);
+ 
+ /* Saved networks, most recently joined first. Returns the count. */
+ int muse_wifi_saved(muse_wifi_saved_t *out, int max);
 diff --git a/esp32/devices/sdkconfig.muse-waveshare-s3-175 b/esp32/devices/sdkconfig.muse-waveshare-s3-175
 index be9f358..dfe7288 100644
 --- a/esp32/devices/sdkconfig.muse-waveshare-s3-175
@@ -4140,3 +4200,110 @@ index f3f7efb..449bcc6 100644
          return false;
      }
      ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+diff --git a/esp32/main/muse_glue.c b/esp32/main/muse_glue.c
+index 0c74b08..0e7a9ad 100644
+--- a/esp32/main/muse_glue.c
++++ b/esp32/main/muse_glue.c
+@@ -348,6 +348,13 @@ static bool op_wifi_scanning(void) {
+     return s_scanning;
+ }
+ 
++static int op_wifi_scan_bssids(muse_wifi_bssid_t *out, int max)
++{
++    /* The same layout (main/wifi_mgr.h). */
++    _Static_assert(sizeof(muse_wifi_bssid_t) == sizeof(wifi_bssid_t), "bssid records");
++    return wifi_mgr_scan_bssids((wifi_bssid_t *)out, max);
++}
++
+ static int op_wifi_scan_results(muse_wifi_ap_t *out, int max, uint32_t *gen) {
+     portENTER_CRITICAL(&s_lock);
+     int n = s_ap_count < max ? s_ap_count : max;
+@@ -406,6 +413,7 @@ static const muse_link_ops_t s_ops = {
+     .wifi_scan = op_wifi_scan,
+     .wifi_scanning = op_wifi_scanning,
+     .wifi_scan_results = op_wifi_scan_results,
++    .wifi_scan_bssids = op_wifi_scan_bssids,
+     .ble_apply = op_ble_apply,
+     .ble_started = op_ble_started,
+     .hatch_linked = op_hatch_linked,
+diff --git a/esp32/main/wifi_mgr.c b/esp32/main/wifi_mgr.c
+index 4c7474a..f643927 100644
+--- a/esp32/main/wifi_mgr.c
++++ b/esp32/main/wifi_mgr.c
+@@ -17,6 +17,7 @@
+ #include "wifi_mgr.h"
+ 
+ #include <string.h>
++#include "esp_heap_caps.h"
+ #include <stdlib.h>
+ #include <stdatomic.h>
+ 
+@@ -432,6 +433,45 @@ esp_netif_t *wifi_mgr_get_netif(void) {
+     return s_sta_netif;
+ }
+ 
++int wifi_mgr_scan_bssids(wifi_bssid_t *out, int max)
++{
++    if (xSemaphoreTake(s_scan_mutex, 0) != pdTRUE) {
++        return -1;
++    }
++    if (atomic_load_explicit(&s_connect_pending, memory_order_acquire)) {
++        xSemaphoreGive(s_scan_mutex);
++        return -1;
++    }
++    wifi_scan_config_t sc = {
++        .scan_type = WIFI_SCAN_TYPE_ACTIVE,
++        .show_hidden = true,
++    };
++    esp_err_t err = esp_wifi_scan_start(&sc, true);
++    if (err != ESP_OK || atomic_load_explicit(&s_connect_pending, memory_order_acquire)) {
++        esp_wifi_clear_ap_list();
++        xSemaphoreGive(s_scan_mutex);
++        return -1;
++    }
++    uint16_t want = (uint16_t)max;
++    wifi_ap_record_t *recs = heap_caps_calloc(want, sizeof(*recs), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
++    if (!recs) {
++        esp_wifi_clear_ap_list();
++        xSemaphoreGive(s_scan_mutex);
++        return -1;
++    }
++    esp_wifi_scan_get_ap_records(&want, recs);
++    for (int i = 0; i < want; i++) {
++        size_t n = strlen((const char *)recs[i].ssid);
++        memcpy(out[i].bssid, recs[i].bssid, 6);
++        out[i].rssi = recs[i].rssi;
++        out[i].channel = recs[i].primary;
++        out[i].nomap = n == 0 || (n >= 6 && !strcmp((const char *)recs[i].ssid + n - 6, "_nomap"));
++    }
++    free(recs);
++    xSemaphoreGive(s_scan_mutex);
++    return want;
++}
++
+ int wifi_mgr_scan(wifi_scan_entry_t *out, int max_entries, uint8_t channel,
+                   const char *target_ssid) {
+     if (!s_inited || !out || max_entries <= 0) return 0;
+diff --git a/esp32/main/wifi_mgr.h b/esp32/main/wifi_mgr.h
+index e6b3054..7a1b4d8 100644
+--- a/esp32/main/wifi_mgr.h
++++ b/esp32/main/wifi_mgr.h
+@@ -62,6 +62,18 @@ bool wifi_mgr_joining(char *ssid, size_t cap);
+ int wifi_mgr_scan(wifi_scan_entry_t *out, int max_entries, uint8_t channel,
+                   const char *target_ssid);
+ 
++// Synchronous scan for positioning: every access point heard, by BSSID (not
++// collapsed by SSID), with its signal and whether it asks not to be mapped
++// (an SSID ending in _nomap, or hidden). Returns the count, or -1 if no scan
++// ran (another scan or a connect had the radio).
++typedef struct {
++    uint8_t bssid[6];
++    int8_t rssi;
++    uint8_t channel;
++    bool nomap;
++} wifi_bssid_t;
++int wifi_mgr_scan_bssids(wifi_bssid_t *out, int max);
++
+ // Run a scan and store the results in the internal cache. Returns count.
+ int wifi_mgr_scan_and_cache(void);
+ 

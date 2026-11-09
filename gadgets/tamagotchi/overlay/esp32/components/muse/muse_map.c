@@ -32,6 +32,7 @@
 #include "freertos/task.h"
 #include "muse_board.h"
 #include "muse_clock.h"
+#include "muse_locate.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
 
 #define MAP_DIR "/sdcard/Maps"
@@ -78,7 +79,7 @@ static uint32_t s_frame;
 static uint16_t s_land;
 
 static lv_obj_t *s_tile[3][3];   /* the tiles on screen, as images of the slots' pixels */
-static lv_obj_t *s_img, *s_dot, *s_hint, *s_attr;   /* s_img: the layer the tiles sit in, taking the drags */
+static lv_obj_t *s_img, *s_dot, *s_halo, *s_hint, *s_attr;   /* s_img: the layer the tiles sit in, taking the drags */
 static lv_timer_t *s_timer;
 static double s_cx, s_cy;     /* the view's centre, in pixels at zoom s_z */
 static int s_z = 14, s_w, s_h;
@@ -116,6 +117,21 @@ static void geo_to_px(double lat, double lon, int z, double *x, double *y)
     *x = (lon + 180.0) / 360.0 * n;
     double r = lat * M_PI / 180.0;
     *y = (1.0 - log(tan(r) + 1.0 / cos(r)) / M_PI) / 2.0 * n;
+}
+
+/* Here: by GPS, else from the Wi-Fi around (muse_locate.c), with how sure
+ * (metres; 0 for GPS). */
+static bool where(double *lat, double *lon, float *acc)
+{
+    buddy_gps_status_t g;
+    buddy_gps_status(&g);
+    if (g.fix.valid && g.fix_age_ms < 5000) {
+        *lat = g.fix.lat;
+        *lon = g.fix.lon;
+        *acc = 0;
+        return true;
+    }
+    return muse_locate_get(lat, lon, acc, NULL);
 }
 
 /* ---- the pack ---- */
@@ -481,11 +497,11 @@ static void plan_direct(double cx, double cy, double scale)
     xSemaphoreGive(s_lock);
     if (s_nwant && s_loader) xTaskNotifyGive(s_loader);
     s_d.dot_x = -1;
-    buddy_gps_status_t g;
-    buddy_gps_status(&g);
-    if (g.fix.valid && g.fix_age_ms < 5000) {
+    double la, lo;
+    float acc;
+    if (where(&la, &lo, &acc)) {
         double x, y;
-        geo_to_px(g.fix.lat, g.fix.lon, s_z, &x, &y);
+        geo_to_px(la, lo, s_z, &x, &y);
         s_d.dot_x = (int)((x - cx) * scale) + s_w / 2;
         s_d.dot_y = (int)((y - cy) * scale) + s_h / 2;
         if (s_d.dot_x < 0 || s_d.dot_x >= s_w) s_d.dot_x = -1;
@@ -494,21 +510,38 @@ static void plan_direct(double cx, double cy, double scale)
 
 static void place_dot(void)
 {
-    buddy_gps_status_t g;
-    buddy_gps_status(&g);
-    if (!g.fix.valid || g.fix_age_ms > 5000) {
+    double la, lo;
+    float acc;
+    if (!where(&la, &lo, &acc)) {
         lv_obj_add_flag(s_dot, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_halo, LV_OBJ_FLAG_HIDDEN);
         return;
     }
     double x, y;
-    geo_to_px(g.fix.lat, g.fix.lon, s_z, &x, &y);
-    if (s_follow && (fabs(x - s_cx) > 2 || fabs(y - s_cy) > 2)) {
+    geo_to_px(la, lo, s_z, &x, &y);
+    /* Followed when it's sure enough to be worth it, and on this pack's map. */
+    uint32_t off, len;
+    bool on_map = find(s_z, (uint32_t)x / TILE, (uint32_t)y / TILE, &off, &len) ||
+                  find(s_z - 1, (uint32_t)x / TILE / 2, (uint32_t)y / TILE / 2, &off, &len);
+    if (s_follow && acc < 500 && on_map && (fabs(x - s_cx) > 2 || fabs(y - s_cy) > 2)) {
         s_cx = x;
         s_cy = y;
         s_dirty = true;
     }
+    int dx = (int)(x - s_cx), dy = (int)(y - s_cy);
     lv_obj_remove_flag(s_dot, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_align(s_dot, LV_ALIGN_CENTER, (int)(x - s_cx), (int)(y - s_cy));
+    lv_obj_align(s_dot, LV_ALIGN_CENTER, dx, dy);
+    /* Not from GPS: a pale circle as wide as the fix is sure. */
+    double m_per_px = 156543.03 * cos(la * M_PI / 180.0) / (double)(1 << s_z);
+    int r = acc > 0 ? (int)LV_MAX(16, acc / m_per_px) : 0;
+    if (r > 230) r = 0;   /* wider than the screen: says nothing, hides the map */
+    if (r) {
+        lv_obj_set_size(s_halo, 2 * r, 2 * r);
+        lv_obj_align(s_halo, LV_ALIGN_CENTER, dx, dy);
+        lv_obj_remove_flag(s_halo, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_halo, LV_OBJ_FLAG_HIDDEN);
+    }
 }
 
 static void leave_direct(void)
@@ -692,6 +725,16 @@ void muse_map_build(lv_obj_t *page)
     }
     lv_obj_move_background(s_img);
 
+    s_halo = lv_obj_create(page);
+    lv_obj_remove_style_all(s_halo);
+    lv_obj_remove_flag(s_halo, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_radius(s_halo, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(s_halo, lv_color_hex(0x0a84ff), 0);
+    lv_obj_set_style_bg_opa(s_halo, LV_OPA_20, 0);
+    lv_obj_set_style_border_color(s_halo, lv_color_hex(0x0a84ff), 0);
+    lv_obj_set_style_border_opa(s_halo, LV_OPA_50, 0);
+    lv_obj_set_style_border_width(s_halo, 2, 0);
+    lv_obj_add_flag(s_halo, LV_OBJ_FLAG_HIDDEN);
     s_dot = lv_obj_create(page);
     lv_obj_remove_style_all(s_dot);
     lv_obj_set_size(s_dot, 22, 22);
@@ -708,13 +751,16 @@ void muse_map_build(lv_obj_t *page)
     s_attr = bui_text(page, BUI_CAPTION, s_night ? 0x8e8e93 : 0x6c6c70, "\xC2\xA9 OpenStreetMap");
     lv_obj_align(s_attr, LV_ALIGN_BOTTOM_MID, 0, -14);
 
-    /* Where to start: here by GPS, else the weather's place, else the pack's middle. */
+    /* Where to start: here (GPS, else the Wi-Fi fix), else the weather's
+     * place, else the pack's middle. */
     s_z = LV_CLAMP(s_zmin, 15, s_zmax);
-    buddy_gps_status_t g;
-    buddy_gps_status(&g);
+    muse_locate_request();
+    double la, lo;
+    float acc;
+    bool here = where(&la, &lo, &acc) && acc < 2000;   /* a town-wide guess isn't "here" */
     static buddy_weather_t w;
-    if (g.fix.valid) {
-        geo_to_px(g.fix.lat, g.fix.lon, s_z, &s_cx, &s_cy);
+    if (here) {
+        geo_to_px(la, lo, s_z, &s_cx, &s_cy);
     } else if (buddy_weather_get(&w) && (w.lat || w.lon)) {
         geo_to_px(w.lat, w.lon, s_z, &s_cx, &s_cy);
     } else {
@@ -731,7 +777,7 @@ void muse_map_build(lv_obj_t *page)
         s_cx = (r->x0 + r->w / 2.0) * TILE;
         s_cy = (r->y0 + r->h / 2.0) * TILE;
     }
-    s_follow = g.fix.valid;
+    s_follow = true;   /* until a drag: a fix that comes in moves the view to it */
     s_vx = s_vy = 0;
     s_stop = false;
     if (!s_loader) {
@@ -744,7 +790,9 @@ void muse_map_build(lv_obj_t *page)
 
 void muse_map_tick(void)
 {
-    if (s_img && !s_direct) place_dot();
+    if (!s_img) return;
+    muse_locate_request();   /* every couple of minutes at most */
+    if (!s_direct) place_dot();
 }
 
 void muse_map_close(void)
@@ -752,7 +800,7 @@ void muse_map_close(void)
     if (s_img) lv_obj_add_flag(s_img, LV_OBJ_FLAG_HIDDEN);   /* nothing draws the tiles once they're freed */
     if (s_timer) lv_timer_delete(s_timer);
     s_timer = NULL;
-    s_img = s_dot = s_hint = s_attr = NULL;
+    s_img = s_dot = s_halo = s_hint = s_attr = NULL;
     s_stop = true;
     if (s_loader) xTaskNotifyGive(s_loader);
     for (int i = 0; i < 200 && s_loader; i++) vTaskDelay(pdMS_TO_TICKS(10));   /* it's mid-tile at most */
