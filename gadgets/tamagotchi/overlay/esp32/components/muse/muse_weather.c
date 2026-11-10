@@ -687,7 +687,7 @@ static void go_place(int i)
 static void on_gesture(lv_event_t *e)
 {
     lv_dir_t d = lv_indev_get_gesture_dir(lv_indev_active());
-    /* Between places; a right swipe on the first one still goes back (the page's own). */
+    /* Between places (the app closes from the bottom edge or the back arrow). */
     if (d == LV_DIR_LEFT && s_cur + 1 < s_nplaces) {
         go_place(s_cur + 1);
         lv_event_stop_bubbling(e);
@@ -1187,6 +1187,8 @@ void muse_weather_build(lv_obj_t *page)
     lv_obj_add_flag(s_body, LV_OBJ_FLAG_SCROLL_MOMENTUM);
     lv_obj_add_event_cb(s_body, on_body_scroll, LV_EVENT_ALL, NULL);
 
+    /* A swipe bubbles past the body to the screen by default, so it never got here. */
+    lv_obj_remove_flag(s_body, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_event_cb(s_body, on_gesture, LV_EVENT_GESTURE, NULL);
     places_load();
     s_cur = 0;
