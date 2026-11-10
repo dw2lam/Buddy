@@ -246,15 +246,17 @@ static float noise(float amp)
     return s_noise_state * amp;
 }
 
-/* Gravity in chip axes, from the panel's pose: roll leans the screen left or
+/* What the chip reads, from the panel's pose: roll leans the screen left or
  * right (screen x is chip Y), pitch tips it back toward lying face up (chip
- * Z). Standing upright, gravity is chip +X (screen down). */
+ * Z). Gravity is chip +X standing upright (screen down), but an accelerometer
+ * reads the push against it: -1 g on X upright, -1 g on Z face up, as the
+ * board does. */
 static void accel_g(float a[3])
 {
     float roll = g_sim.tilt_x_deg * (float)M_PI / 180, pitch = g_sim.tilt_y_deg * (float)M_PI / 180;
-    a[0] = cosf(roll) * cosf(pitch);
-    a[1] = sinf(roll) * cosf(pitch);
-    a[2] = sinf(pitch);
+    a[0] = -cosf(roll) * cosf(pitch);
+    a[1] = -sinf(roll) * cosf(pitch);
+    a[2] = -sinf(pitch);
     int64_t now = sim_uptime_us();
     if (now < g_sim.shake_until_us) {
         /* Jolts of 1.5-2.5 g, flipping direction several times a second. */

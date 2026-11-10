@@ -20,6 +20,8 @@
  */
 #include "muse_face_edit.h"
 
+#include "esp_timer.h"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -257,18 +259,23 @@ static void style_text(void)
 }
 
 /* The outline round what this category changes: still while the avatar slides. */
+static int64_t s_outline_due;
+
 static void place_outline(void)
 {
+    s_outline_due = esp_timer_get_time() + 400000;   /* again once it has settled */
     lv_obj_t *canvas = muse_ui_canvas();
     if (moves_avatar() && canvas) {
-        int x0, y0, x1, y1;
+        int x0, y0, x1, y1, ox, oy, px;
         lv_area_t a;
         lv_obj_get_coords(canvas, &a);
+        muse_ui_avatar_origin(&ox, &oy, &px);
+        lv_area_move(&a, ox, oy);
         if (muse_pixel_smooth()) {
             muse_pixel_bbox(&x0, &y0, &x1, &y1);
         } else {
             x0 = y0 = 0;
-            x1 = y1 = lv_area_get_width(&a) - 1;
+            x1 = y1 = px - 1;
         }
         int cx = a.x1 + (x0 + x1) / 2, cy = a.y1 - s_av_dy + (y0 + y1) / 2;
         int half = LV_MAX(x1 - x0, y1 - y0) / 2 + 12;
@@ -718,11 +725,14 @@ void muse_face_edit_close(void)
     muse_ui_set_swipe_enabled(true);
 }
 
+/* The outline is placed when a category or choice changes and once more when
+ * the new avatar has settled, then stays put: breathing and dancing don't
+ * move the box. */
 void muse_face_edit_tick(void)
 {
-    /* The avatar moves; keep its outline with it. */
-    if (s_root && moves_avatar()) {
+    if (s_root && moves_avatar() && s_outline_due && esp_timer_get_time() >= s_outline_due) {
         place_outline();
+        s_outline_due = 0;   /* settled: no more till the next change */
     }
 }
 

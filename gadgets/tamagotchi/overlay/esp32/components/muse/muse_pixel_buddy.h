@@ -28,6 +28,10 @@ void muse_pixel_bbox(int *x0, int *y0, int *x1, int *y1);
  * place. free: on the face and idle, else it goes home. bx, by: its body's
  * centre from the screen's; rmax: how far that centre may go. */
 void muse_pixel_roam(bool free, float bx, float by, float rmax, int *ox, int *oy);
+/* Bench: tilt swung round for secs, as if the board were circled. */
+void muse_pixel_roll_test(int secs);
+/* Being edited: it holds still (no hops, shakes, knocks), dancing aside. */
+void muse_pixel_set_calm(bool calm);
 /* The music player's beat, so the avatar dances along. bpm 0: it stopped. */
 void muse_pixel_music(float bpm, float level);
 /* Microseconds drawing and stepping since the last call, for measuring. */

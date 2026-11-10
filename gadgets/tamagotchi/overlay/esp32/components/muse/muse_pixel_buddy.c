@@ -94,17 +94,22 @@ uint32_t muse_pixel_accent(muse_mode_t mode)
     }
 }
 
-/* Chip axes to the screen's: x right, y down. On the 1.75 standing upright,
- * gravity runs along chip +X, so that is screen down. */
+/* Chip axes to the screen's: x right, y down. The chip reads the push that
+ * holds it up, against gravity: standing upright it reads -1 g on chip X
+ * (lying face up, -1 g on Z), so downhill is minus the reading. (Both signs
+ * were +1 until 2026-11-10: on the board Roll rolled uphill.) */
 #define IMU_X(a) (IMU_X_SIGN * (a)[IMU_X_AXIS])
 #define IMU_Y(a) (IMU_Y_SIGN * (a)[IMU_Y_AXIS])
 #define IMU_X_AXIS 1
-#define IMU_X_SIGN 1
+#define IMU_X_SIGN -1
 #define IMU_Y_AXIS 0
-#define IMU_Y_SIGN 1
+#define IMU_Y_SIGN -1
 
 /* Tilt against the resting tilt, in g across the screen (tilt() keeps it). */
 static float s_gx, s_gy;
+static int64_t s_roll_test_until;
+
+void muse_pixel_roll_test(int secs) { s_roll_test_until = esp_timer_get_time() + (int64_t)secs * 1000000; }
 static bool s_shaken;
 
 /* It answers a change of tilt, then settles back level over a few seconds,
@@ -133,6 +138,12 @@ static void tilt(float dt)
     float dx = x - base_x, dy = y - base_y;
     s_gx = dx;
     s_gy = dy;
+    if (esp_timer_get_time() < s_roll_test_until) {
+        /* Bench (roll.test): downhill swings round, so it circles the rim. */
+        float t = (float)esp_timer_get_time() / 1e6f;
+        s_gx = 0.35f * cosf(t * 2.2f);
+        s_gy = 0.35f * sinf(t * 2.2f);
+    }
     /* A small dead zone keeps a desk's wobble and a resting hand from showing. */
     dx = fabsf(dx) < 0.04f ? 0 : dx - copysignf(0.04f, dx);
     dy = fabsf(dy) < 0.04f ? 0 : dy - copysignf(0.04f, dy);
@@ -276,4 +287,10 @@ void muse_pixel_roam(bool free, float bx, float by, float rmax, int *ox, int *oy
     }
     *ox = (int)lroundf(x);
     *oy = (int)lroundf(y);
+}
+
+void muse_pixel_set_calm(bool calm)
+{
+    if (!s_av) muse_pixel_apply();
+    if (s_av) buddy_avatar_set_calm(s_av, calm);
 }

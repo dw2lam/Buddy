@@ -57,6 +57,9 @@ void buddy_avatar_set_lean(buddy_avatar_t *a, float x, float y);
  * through, radians, clockwise; and a knock against the rim, 0..1. */
 void buddy_avatar_set_rolled(buddy_avatar_t *a, float angle);
 void buddy_avatar_bump(buddy_avatar_t *a, float strength);
+/* Calm (being edited): no hops, shakes, knocks or pokes; it still breathes,
+ * blinks, looks about and dances. */
+void buddy_avatar_set_calm(buddy_avatar_t *a, bool calm);
 
 void buddy_avatar_step(buddy_avatar_t *a, float dt);
 

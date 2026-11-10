@@ -65,6 +65,7 @@ struct buddy_avatar {
     float bpm, beat, sway;
     float lean_tx, lean_ty, lean_x, lean_y;   /* gravity across the screen, smoothed */
     float rolled;                             /* rolling round the screen, radians */
+    bool calm;                                /* being edited: holds still */
     /* rig */
     uint32_t rng;
     float blink, blink_at;
@@ -233,6 +234,7 @@ void buddy_avatar_dance(buddy_avatar_t *a, float bpm) { a->bpm = bpm; }
  * a few seconds leaves it frowning. */
 void buddy_avatar_shake(buddy_avatar_t *a)
 {
+    if (a->calm) return;
     float side = rnd(a) < 0.5f ? -1 : 1;
     a->tilt_v += side * 5.5f;
     a->squash_v -= 3.0f;
@@ -247,8 +249,18 @@ void buddy_avatar_shake(buddy_avatar_t *a)
 void buddy_avatar_set_rolled(buddy_avatar_t *a, float angle) { a->rolled = angle; }
 
 /* Against the rim: it squashes, harder the harder it hit. */
+void buddy_avatar_set_calm(buddy_avatar_t *a, bool calm)
+{
+    a->calm = calm;
+    if (calm) {
+        a->lean_tx = a->lean_ty = 0;
+        a->rolled = 0;
+    }
+}
+
 void buddy_avatar_bump(buddy_avatar_t *a, float strength)
 {
+    if (a->calm) return;
     if (strength > 1) strength = 1;
     a->squash_v -= 4.0f * strength;
     if (strength > 0.6f) a->dizzy = 0.8f;
@@ -256,6 +268,7 @@ void buddy_avatar_bump(buddy_avatar_t *a, float strength)
 
 void buddy_avatar_set_lean(buddy_avatar_t *a, float x, float y)
 {
+    if (a->calm) x = y = 0;
     a->lean_tx = x < -1 ? -1 : x > 1 ? 1 : x;
     a->lean_ty = y < -1 ? -1 : y > 1 ? 1 : y;
 }
@@ -304,6 +317,7 @@ static void hop(buddy_avatar_t *a, float len, float height)
 
 void buddy_avatar_poke(buddy_avatar_t *a)
 {
+    if (a->calm) return;
     a->hop_t = 0;
     hop(a, 0.72f, 0.5f);
     a->spin_v = 0;
@@ -373,11 +387,11 @@ void buddy_avatar_step(buddy_avatar_t *a, float dt)
     if (a->blink < 0) a->blink = 0;
 
     buddy_av_motion_t mv = a->motion;
-    if (s == BUDDY_AV_IDLE && a->t >= a->idle_hop_at && a->bpm <= 0 && mv != BUDDY_MOVE_FLOATY) {
+    if (s == BUDDY_AV_IDLE && a->t >= a->idle_hop_at && a->bpm <= 0 && mv != BUDDY_MOVE_FLOATY && !a->calm) {
         a->idle_hop_at = a->t + (mv == BUDDY_MOVE_BOUNCY ? 1.3f + rnd(a) * 1.6f : 7 + rnd(a) * 9);
         if (mv != BUDDY_MOVE_WIGGLY) hop(a, 0.56f, mv == BUDDY_MOVE_BOUNCY ? 0.3f : 0.17f);
     }
-    if (s == BUDDY_AV_WORKING && a->hop_t <= 0) hop(a, 0.42f, 0.13f);
+    if (s == BUDDY_AV_WORKING && a->hop_t <= 0 && !a->calm) hop(a, 0.42f, 0.13f);
 
     float sq_t = 0, tilt_t = 0, turn_t = a->look_x * 0.55f;
     if (s == BUDDY_AV_SLEEPING) { sq_t = -0.06f + 0.035f * sinf(a->t * 1.5f); tilt_t = 0.1f; turn_t = 0; }
