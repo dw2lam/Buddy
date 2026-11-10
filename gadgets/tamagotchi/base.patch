@@ -868,10 +868,10 @@ index a042333..7a80925 100644
  bool muse_console_write(const void *buf, size_t n);
  /* A USB host is reading the port. A UART bridge can't tell: false. */
 diff --git a/esp32/components/muse/muse_input.c b/esp32/components/muse/muse_input.c
-index 7c579bb..1fd77f8 100644
+index 7c579bb..e8eb95c 100644
 --- a/esp32/components/muse/muse_input.c
 +++ b/esp32/components/muse/muse_input.c
-@@ -15,15 +15,28 @@
+@@ -15,15 +15,29 @@
   */
  
  #include "muse_input.h"
@@ -886,6 +886,7 @@ index 7c579bb..1fd77f8 100644
  
  #include <stdint.h>
  #include <stdatomic.h>
++#include <errno.h>
  #include <stdio.h>
  #include <stdlib.h>
 +#include <dirent.h>
@@ -900,7 +901,7 @@ index 7c579bb..1fd77f8 100644
  #include "esp_log.h"
  #include "freertos/task.h"
  #include "sdkconfig.h"
-@@ -41,6 +54,8 @@
+@@ -41,6 +55,8 @@
  #include "muse_mem.h"
  #include "muse_menu.h"
  #include "muse_settings.h"
@@ -909,7 +910,7 @@ index 7c579bb..1fd77f8 100644
  #if !CONFIG_MUSE_UI_FREEINK
  #include "muse_settings_ui.h"   /* LVGL only; e-paper builds use FreeInk */
  #endif
-@@ -66,6 +81,13 @@ void muse_input_touch_talk(bool pressed)
+@@ -66,6 +82,13 @@ void muse_input_touch_talk(bool pressed)
      atomic_fetch_or(&s_touch_talk_events, pressed ? MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_RELEASE);
  }
  
@@ -923,7 +924,7 @@ index 7c579bb..1fd77f8 100644
  static const char *TAG = "muse_input";
  
  #define POLL_MS 10
-@@ -84,6 +106,7 @@ static const char *TAG = "muse_input";
+@@ -84,6 +107,7 @@ static const char *TAG = "muse_input";
  
  #define SERIAL_RX 1024         /* the driver drops what doesn't fit, so a console line must */
  #define SERIAL_LINE 1024
@@ -931,7 +932,7 @@ index 7c579bb..1fd77f8 100644
  #define CHAT_MAX (192 * 1024)  /* a typed message, assembled from "chat+=" lines */
  
  static QueueHandle_t s_queue;
-@@ -440,6 +463,8 @@ static void check_sleep(void)
+@@ -440,6 +464,8 @@ static void check_sleep(void)
          return;
      }
      if (muse_voice_in_call()) return;
@@ -940,7 +941,7 @@ index 7c579bb..1fd77f8 100644
      int after = muse_settings_sleep_s();
      float mode_t;
      if (after && !muse_state_asleep() && muse_state_mode(&mode_t) == MUSE_MODE_IDLE
-@@ -448,6 +473,31 @@ static void check_sleep(void)
+@@ -448,6 +474,31 @@ static void check_sleep(void)
      }
  }
  
@@ -972,7 +973,7 @@ index 7c579bb..1fd77f8 100644
  static void set_cpu_low(bool low)
  {
  #if CONFIG_PM_ENABLE
-@@ -710,6 +760,7 @@ static void input_task(void *arg)
+@@ -710,6 +761,7 @@ static void input_task(void *arg)
          }
  
          TickType_t now = xTaskGetTickCount();
@@ -980,7 +981,7 @@ index 7c579bb..1fd77f8 100644
          if (now - checked >= pdMS_TO_TICKS(SLEEP_CHECK_MS)) {
              checked = now;
              check_sleep();
-@@ -843,6 +894,17 @@ static void set_face(const char *name)
+@@ -843,6 +895,17 @@ static void set_face(const char *name)
   * Console-only commands; false for setup commands. Their buffers are taken
   * per command: without PSRAM, static ones would hold internal RAM for good.
   */
@@ -998,7 +999,7 @@ index 7c579bb..1fd77f8 100644
  static bool console_command(char *line, bool whole)
  {
      if (whole && s_console_hook && s_console_hook(line)) {
-@@ -880,6 +942,410 @@ static bool console_command(char *line, bool whole)
+@@ -880,6 +943,425 @@ static bool console_command(char *line, bool whole)
          return true;
      }
  #endif
@@ -1018,7 +1019,8 @@ index 7c579bb..1fd77f8 100644
 +        return true;
 +    }
 +    if (!strncmp(line, "sd.put=", 7)) {
-+        /* sd.put=PATH,SIZE, then SIZE raw bytes, acknowledged every PUT_CHUNK:
++        /* sd.put=PATH,SIZE, then SIZE raw bytes, acknowledged every PUT_CHUNK
++         * ("@put.ok"; "@put again": send that piece again):
 +         * the console's receive buffer (SERIAL_RX) drops what overflows it,
 +         * and filled to the brim it now and then lost a byte. */
 +        char *comma = strrchr(line, ',');
@@ -1048,9 +1050,23 @@ index 7c579bb..1fd77f8 100644
 +            int n = left > PUT_CHUNK ? PUT_CHUNK : (int)left;
 +            /* The sender gone quiet: give up, so what it sends next is read
 +             * as a command again, not as the rest of this file. */
-+            ok = muse_console_read(buf, (size_t)n, 5000) == (size_t)n && fwrite(buf, 1, (size_t)n, f) == (size_t)n;
++            /* A piece lost on the way (now and then the USB port drops one,
++             * around Wi-Fi's radio waking): ask for it again, up to 5 times. */
++            size_t got = 0;
++            for (int tries = 0; tries < 6; tries++) {
++                got = muse_console_read(buf, (size_t)n, tries ? 8000 : 3000);
++                if (got == (size_t)n) break;
++                uint8_t junk[64];
++                while (muse_console_read(junk, sizeof(junk), 200)) {}   /* what's left of it */
++                printf("@put again\n");
++                fflush(stdout);
++            }
++            size_t put = got == (size_t)n ? fwrite(buf, 1, (size_t)n, f) : 0;
++            ok = put == (size_t)n;
 +            left -= n;
-+            printf(ok ? "@put.ok\n" : "@put fail\n");
++            if (ok) printf("@put.ok\n");
++            else if (got < (size_t)n) printf("@put fail: %u of %d bytes came\n", (unsigned)got, n);
++            else printf("@put fail: the card took %u of %d (errno %d)\n", (unsigned)put, n, errno);
 +            fflush(stdout);
 +        }
 +        if (f) fclose(f);
@@ -1409,7 +1425,7 @@ index 7c579bb..1fd77f8 100644
      if (!strcmp(line, "status")) {
          size_t cap = 1024;   /* long SSID, host and VM names escaped: past 512 */
          char *json = heap_caps_malloc(cap, MUSE_BIG_CAPS);
-@@ -922,6 +1388,14 @@ static bool console_command(char *line, bool whole)
+@@ -922,6 +1404,14 @@ static bool console_command(char *line, bool whole)
          muse_ui_bench_demo(!strcmp(line, "ui.demo=1"));
          return true;
      }

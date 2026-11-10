@@ -123,27 +123,36 @@ typedef struct {
     double flat, flon, tlat, tlon;
 } job_t;
 
+#define ARENA_MARGIN (64 * 1024)   /* left for the rest of the app while it plans */
+
 static void route_task(void *arg)
 {
     job_t j = *(job_t *)arg;
     heap_caps_free(arg);
     char path[96];
-    /* The arena: as much as PSRAM has to spare in one piece, down to a third
-     * (a smaller block cache only means more reads; fewer nodes, shorter reach). */
-    static const struct { uint16_t blocks; uint32_t nodes; } SIZES[] = { { 64, 16000 }, { 40, 12000 }, { 24, 9000 } };
-    void *mem = NULL;
-    size_t mem_size = 0;
-    uint16_t blocks = 0;
-    for (int k = 0; k < 3 && !mem; k++) {
-        mem_size = buddy_route_mem_size(SIZES[k].blocks, SIZES[k].nodes);
-        mem = heap_caps_malloc(mem_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        blocks = SIZES[k].blocks;
+    /* The arena, sized to what PSRAM has to spare in one piece: search nodes
+     * first (they set how far a route can reach: Toronto to Waterloo by car
+     * needs ~12,600), then block cache (it only saves card reads), then more
+     * nodes. Maps open leaves ~0.5-0.7 MB; fixed sizes used to fall back to a
+     * 12,000-node arena there, and a 114 km drive failed. */
+    size_t big = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    size_t spare = big > ARENA_MARGIN ? big - ARENA_MARGIN : 0;
+    uint32_t nodes = 16000;
+    uint16_t blocks = 16;
+    while (nodes > 6000 && buddy_route_mem_size(blocks, nodes) > spare) {
+        nodes -= 1000;
+        if (blocks > 8) blocks -= 2;
     }
+    while (blocks < 64 && buddy_route_mem_size(blocks + 4, nodes) <= spare) blocks += 4;
+    while (blocks == 64 && nodes < 24000 && buddy_route_mem_size(blocks, nodes + 1000) <= spare) nodes += 1000;
+    size_t mem_size = buddy_route_mem_size(blocks, nodes);
+    void *mem = heap_caps_malloc(mem_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     buddy_route_t *r = NULL;
     int err = !pack_path(j.mode, path, sizeof(path)) ? BUDDY_ROUTE_ERR_IO
               : !mem                                  ? BUDDY_ROUTE_ERR_NOMEM
                                                       : buddy_route_open(&r, path, mem, mem_size, blocks);
-    if (mem) ESP_LOGI(TAG, "route arena %u KB", (unsigned)(mem_size / 1024));
+    ESP_LOGI(TAG, "route arena %u KB (%u blocks, %u nodes; %u KB free in one piece)", (unsigned)(mem_size / 1024),
+             (unsigned)blocks, (unsigned)nodes, (unsigned)(big / 1024));
     buddy_route_pos_t from, to;
     buddy_route_result_t res = { .pts = s_pts, .max_pts = MAX_PTS, .steps = s_stepv, .max_steps = MAX_STEPS };
     if (!err) err = buddy_route_snap(r, j.flat, j.flon, 3000, &from);
@@ -155,6 +164,8 @@ static void route_task(void *arg)
         snprintf(s_err, sizeof(s_err), "%s", err == BUDDY_ROUTE_ERR_NOT_FOUND ? "No road near there"
                                          : err == BUDDY_ROUTE_ERR_NO_ROUTE    ? "No way there"
                                          : err == BUDDY_ROUTE_ERR_IO          ? "No directions on the card"
+                                         : err == BUDDY_ROUTE_ERR_LIMIT && j.mode ? "Too far to plan on foot or by bike"
+                                         : err == BUDDY_ROUTE_ERR_LIMIT       ? "Too far to plan with the memory free"
                                                                               : buddy_route_err_str(err));
         ESP_LOGW(TAG, "route: %s", buddy_route_err_str(err));
         s_state = 3;
