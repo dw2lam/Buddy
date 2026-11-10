@@ -47,7 +47,7 @@ index fbd0e26..ae88a41 100644
  static const uint8_t BAYER4[4][4] = {
      { 0, 8, 2, 10 },
 diff --git a/esp32/components/muse/CMakeLists.txt b/esp32/components/muse/CMakeLists.txt
-index 5c89865..154a975 100644
+index 5c89865..60cfaf0 100644
 --- a/esp32/components/muse/CMakeLists.txt
 +++ b/esp32/components/muse/CMakeLists.txt
 @@ -44,7 +44,7 @@ if(CONFIG_MUSE_ENABLED)
@@ -55,7 +55,7 @@ index 5c89865..154a975 100644
          list(APPEND embed "eink/fonts/montserrat.ttf" "eink/fonts/symbols.ttf" "eink/fonts/unscii.ttf")
      else()
 -        list(APPEND srcs "muse_ui.c" "muse_menu.c" "muse_settings_ui.c" "muse_keypad.c" "muse_lv_mem.c")
-+        list(APPEND srcs "muse_pixel_buddy.c" "muse_media.c" "muse_buttons.c" "muse_drawer.c" "muse_face_edit.c" "muse_airplay.c" "muse_weather.c" "muse_apps.c" "muse_ui.c" "muse_menu.c" "muse_settings_ui.c" "muse_keypad.c" "muse_qwerty.c" "muse_words.c" "muse_swipe.c" "muse_quick.c" "muse_reply.c" "muse_map.c" "muse_nav.c" "muse_aod.c" "muse_charge.c" "muse_scroll.c" "muse_boot.c" "muse_sdrecv.c" "muse_locate.c" "muse_clock.c" "muse_lv_mem.c")
++        list(APPEND srcs "muse_pixel_buddy.c" "muse_media.c" "muse_buttons.c" "muse_drawer.c" "muse_face_edit.c" "muse_airplay.c" "muse_weather.c" "muse_apps.c" "muse_ui.c" "muse_menu.c" "muse_settings_ui.c" "muse_keypad.c" "muse_qwerty.c" "muse_words.c" "muse_swipe.c" "muse_quick.c" "muse_reply.c" "muse_map.c" "muse_nav.c" "muse_say.c" "muse_aod.c" "muse_charge.c" "muse_scroll.c" "muse_boot.c" "muse_sdrecv.c" "muse_locate.c" "muse_clock.c" "muse_lv_mem.c")
      endif()
      if(CONFIG_MUSE_HATCH)
          list(APPEND srcs "muse_chat.c" "muse_account_api.c" "muse_chat_session.cpp")
@@ -1588,7 +1588,7 @@ index 57edbf8..ca74c5d 100644
 +    return err;
  }
 diff --git a/esp32/components/muse/muse_settings.c b/esp32/components/muse/muse_settings.c
-index 44174f5..4a993a7 100644
+index 44174f5..f60f208 100644
 --- a/esp32/components/muse/muse_settings.c
 +++ b/esp32/components/muse/muse_settings.c
 @@ -17,6 +17,7 @@
@@ -1599,18 +1599,19 @@ index 44174f5..4a993a7 100644
  #include <string.h>
  
  #include "esp_log.h"
-@@ -40,6 +41,10 @@ static struct {
+@@ -40,6 +41,11 @@ static struct {
      uint8_t brightness;
      uint16_t sleep_s;
      uint8_t text_size;
 +    uint8_t theme, accent, font;
 +    uint8_t avatar, avatar_color, avatar_motion, avatar_skin, avatar_dance, avatar_tilt, home, glow_style, glow_palette;
 +    uint8_t always_on, wake_motion, airplay, clock, wx_comp, auto_bright, aod_level, aod_style;
++    uint8_t nav_mute;   /* spoken directions off */
 +    char wx_places[400];
      bool wifi_on;
      bool ble_on;
      char ssid[MUSE_SSID_MAX + 1];
-@@ -133,6 +138,32 @@ esp_err_t muse_settings_init(void)
+@@ -133,6 +139,33 @@ esp_err_t muse_settings_init(void)
      load_u8("bright", &s.brightness);
      nvs_get_u16(s_nvs, "sleep_s", &s.sleep_s);
      load_u8("text_size", &s.text_size);
@@ -1639,11 +1640,12 @@ index 44174f5..4a993a7 100644
 +    s.aod_level = 30;
 +    load_u8("aod_lvl", &s.aod_level);
 +    load_u8("aod_sty", &s.aod_style);
++    load_u8("nav_mute", &s.nav_mute);
 +    load_str("wx_places", s.wx_places, sizeof(s.wx_places));
      if (nvs_get_u8(s_nvs, "wifi_on", &b) == ESP_OK) {
          s.wifi_on = b;
      }
-@@ -166,6 +197,39 @@ int muse_settings_mic_gain(void) { return s.mic_gain; }
+@@ -166,8 +199,42 @@ int muse_settings_mic_gain(void) { return s.mic_gain; }
  int muse_settings_brightness(void) { return s.brightness; }
  int muse_settings_sleep_s(void) { return s.sleep_s; }
  int muse_settings_text_size(void) { return s.text_size; }
@@ -1682,8 +1684,11 @@ index 44174f5..4a993a7 100644
 +int muse_settings_glow_palette(void) { return s.glow_palette; }
  bool muse_settings_wifi_on(void) { return s.wifi_on; }
  bool muse_settings_ble_on(void) { return s.ble_on; }
++bool muse_settings_nav_voice(void) { return !s.nav_mute; }
  bool muse_settings_voice_notes(void) { return atomic_load(&s_voice_notes); }
-@@ -249,6 +313,120 @@ void muse_settings_set_sleep_s(int secs)
+ 
+ void muse_settings_set_voice_notes(bool on)
+@@ -249,6 +316,120 @@ void muse_settings_set_sleep_s(int secs)
      notify(MUSE_SETTING_SLEEP);
  }
  
@@ -1804,11 +1809,24 @@ index 44174f5..4a993a7 100644
  void muse_settings_set_text_size(int size)
  {
      s.text_size = clampi(size, MUSE_TEXT_SMALL, MUSE_TEXT_LARGE);
+@@ -262,6 +443,12 @@ void muse_settings_set_wifi_on(bool on)
+     notify(MUSE_SETTING_WIFI);
+ }
+ 
++void muse_settings_set_nav_voice(bool on)
++{
++    s.nav_mute = !on;
++    save_u8("nav_mute", s.nav_mute);
++}
++
+ void muse_settings_set_ble_on(bool on)
+ {
+     s.ble_on = on;
 diff --git a/esp32/components/muse/muse_settings.h b/esp32/components/muse/muse_settings.h
-index da6acf0..659d0eb 100644
+index da6acf0..93cf1b6 100644
 --- a/esp32/components/muse/muse_settings.h
 +++ b/esp32/components/muse/muse_settings.h
-@@ -62,6 +62,68 @@ int muse_settings_sleep_s(void);        /* 0 = never */
+@@ -62,8 +62,71 @@ int muse_settings_sleep_s(void);        /* 0 = never */
  /* Reply text size on small screens with full-screen replies. */
  enum { MUSE_TEXT_SMALL, MUSE_TEXT_MEDIUM, MUSE_TEXT_LARGE };
  int muse_settings_text_size(void);
@@ -1876,7 +1894,18 @@ index da6acf0..659d0eb 100644
 +void muse_settings_set_wake_motion(int on);
  bool muse_settings_wifi_on(void);
  bool muse_settings_ble_on(void);
++bool muse_settings_nav_voice(void);     /* directions spoken while going (default on) */
  /* StopWatch: false selects realtime PTT; true selects voice notes only. */
+ bool muse_settings_voice_notes(void);
+ void muse_settings_set_voice_notes(bool on);
+@@ -82,6 +145,7 @@ void muse_settings_set_sleep_s(int secs);
+ void muse_settings_set_text_size(int size);
+ void muse_settings_set_wifi_on(bool on);
+ void muse_settings_set_ble_on(bool on);
++void muse_settings_set_nav_voice(bool on);
+ /* A network name is remembered first among the saved ones and joined now;
+  * an empty ssid forgets every saved network. */
+ void muse_settings_set_wifi(const char *ssid, const char *pass);
 diff --git a/esp32/components/muse/muse_settings_ui.c b/esp32/components/muse/muse_settings_ui.c
 index 20c46d3..85e9e54 100644
 --- a/esp32/components/muse/muse_settings_ui.c

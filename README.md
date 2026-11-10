@@ -38,6 +38,10 @@ building. Without it the themes fall back to Montserrat.
 `scripts/gen_maps.py SOUTH WEST NORTH EAST OUT_DIR` draws dark offline tiles from
 OpenStreetMap data. Copy `OUT_DIR` to the card as `/Maps`. Music goes in `/Music`.
 
+Spoken directions: `scripts/gen_voice.py` records the prompts with macOS `say`
+(16 kHz WAVs, nothing plays aloud) into `.mapwork/out/voice`. Copy that folder to
+the card as `/buddy/voice`. Like the fonts, they aren't committed.
+
 ## Use core in another firmware
 
 Point an ESP-IDF project at it, then add the components you need to `REQUIRES`:

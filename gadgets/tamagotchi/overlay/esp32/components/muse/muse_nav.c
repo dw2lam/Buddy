@@ -34,6 +34,8 @@
 #include "esp_http_client.h"
 #include "muse_clock.h"
 #include "muse_locate.h"
+#include "muse_say.h"
+#include "muse_settings.h"
 #include "muse_qwerty.h"
 #include "muse_settings_ui.h"
 #include "buddy_ui.h"
@@ -81,6 +83,8 @@ static float *s_cum;            /* metres along the route to each point */
 static bool s_going, s_rerouting, s_arrived;
 static int s_gi;                /* the route segment last matched */
 static int s_off, s_shown_step = -2;
+static int s_said_step = -1, s_said_lvl;   /* spoken prompts: the step, and how close it was told */
+static lv_obj_t *s_voice_btn;
 static int64_t s_guide_at, s_reroute_at;
 
 static const char *const PACK_SUFFIX[3] = { "-car.rpk", "-foot.rpk", "-bike.rpk" };
@@ -726,6 +730,71 @@ static void banner_text(const char *big, const char *small)
 
 static void on_end(lv_event_t *e);
 
+static void voice_icon(void)
+{
+    if (!s_voice_btn) return;
+    lv_obj_set_flag(s_voice_btn, LV_OBJ_FLAG_HIDDEN, !muse_say_ready());
+    lv_obj_t *l = lv_obj_get_child(s_voice_btn, 0);
+    if (l) lv_label_set_text(l, muse_settings_nav_voice() ? LV_SYMBOL_VOLUME_MAX : LV_SYMBOL_MUTE);
+}
+
+static void on_voice(lv_event_t *e)
+{
+    (void)e;
+    muse_settings_set_nav_voice(!muse_settings_nav_voice());
+    voice_icon();
+    if (muse_settings_nav_voice()) s_said_lvl = 0;   /* the next turn, told again */
+}
+
+/* The clip for a maneuver ("turn_left", "rbt_2"), NULL for none. */
+static const char *turn_clip(const buddy_route_step_t *st, char *b, size_t n)
+{
+    switch (st->turn) {
+    case BUDDY_ROUTE_SLIGHT_LEFT: return "slight_left";
+    case BUDDY_ROUTE_LEFT: return "turn_left";
+    case BUDDY_ROUTE_SHARP_LEFT: return "sharp_left";
+    case BUDDY_ROUTE_SLIGHT_RIGHT: return "slight_right";
+    case BUDDY_ROUTE_RIGHT: return "turn_right";
+    case BUDDY_ROUTE_SHARP_RIGHT: return "sharp_right";
+    case BUDDY_ROUTE_UTURN: return "uturn";
+    case BUDDY_ROUTE_ROUNDABOUT:
+        snprintf(b, n, "rbt_%d", LV_CLAMP(1, st->exit, 6));
+        return b;
+    case BUDDY_ROUTE_ARRIVE: return "arrive";
+    default: return NULL;   /* straight on: nothing to say */
+    }
+}
+
+/* Told twice ahead and once at the turn, by how fast you go there:
+ * driving at 1 km and 300 m, walking at 100 m, biking at 200 m. */
+static void speak(int k, const buddy_route_step_t *st, float to)
+{
+    static const int ahead[3][3] = { { 1000, 300, 60 }, { 0, 100, 20 }, { 0, 200, 30 } };
+    const int *a = ahead[LV_CLAMP(0, s_mode, 2)];
+    int lvl = to < a[2] ? 3 : to < a[1] ? 2 : a[0] && to < a[0] ? 1 : 0;
+    if (k != s_said_step) {
+        s_said_step = k;
+        s_said_lvl = 0;
+    }
+    if (lvl <= s_said_lvl) return;
+    s_said_lvl = lvl;
+    char b[16], name[40];
+    const char *t = turn_clip(st, b, sizeof(b));
+    if (!t) return;
+    if (lvl == 3) {
+        if (st->turn != BUDDY_ROUTE_ARRIVE) muse_say(t);   /* arriving says itself */
+        return;
+    }
+    /* The distance, to the nearest one recorded. */
+    static const int d[] = { 50, 100, 150, 200, 250, 300, 400, 500, 600, 700, 800, 900, 1000, 1500, 2000 };
+    int best = d[0];
+    for (size_t i = 0; i < sizeof(d) / sizeof(d[0]); i++) {
+        if (fabsf(to - d[i]) < fabsf(to - best)) best = d[i];
+    }
+    snprintf(name, sizeof(name), "%d_%s", best, t);
+    muse_say(name);
+}
+
 static void build_guide(void)
 {
     s_banner = lv_obj_create(s_page);
@@ -792,6 +861,11 @@ static void build_guide(void)
     lv_obj_set_ext_click_area(end, 6);
     lv_obj_add_event_cb(end, on_end, LV_EVENT_CLICKED, NULL);
     lv_obj_center(bui_text(end, BUI_HEADLINE, 0xffffff, "End"));
+    /* Spoken directions on or off (only with the clips on the card). */
+    s_voice_btn = bui_round_button(s_bar, LV_SYMBOL_VOLUME_MAX, 44, 0x3a3a3c, 0xffffff, on_voice, NULL);
+    lv_obj_align(s_voice_btn, LV_ALIGN_RIGHT_MID, -96, 0);
+    lv_obj_set_ext_click_area(s_voice_btn, 6);
+    voice_icon();
 }
 
 static void show_go(void)
@@ -811,7 +885,10 @@ static void on_go(lv_event_t *e)
     s_gi = 0;
     s_off = 0;
     s_shown_step = -2;
+    s_said_step = -1;
     s_guide_at = 0;
+    voice_icon();
+    muse_say("start");
     lv_obj_add_flag(s_card, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(s_go, LV_OBJ_FLAG_HIDDEN);
     if (s_steps) close_steps(NULL);
@@ -874,6 +951,7 @@ static void guide(void)
         s_arrived = true;
         set_icon(&s_stepv[s_nsteps - 1]);
         banner_text("Arrived", "You're there");
+        muse_say("arrived");
         lv_label_set_text(s_bar_main, "Arrived");
         lv_label_set_text(s_bar_sub, "");
         ESP_LOGI(TAG, "arrived");
@@ -886,6 +964,7 @@ static void guide(void)
             s_rerouting = true;
             s_reroute_at = now;
             banner_text("", "Rerouting...");
+            muse_say("rerouting");
             start_route(s_mode);
             return;
         }
@@ -906,6 +985,7 @@ static void guide(void)
     else fmt_dist(big, sizeof(big), to);
     buddy_route_step_text(st, small, sizeof(small));
     banner_text(big, small);
+    speak(k, st, to);
     /* Left: the route's time, in proportion. */
     uint32_t secs = total > 0 ? (uint32_t)((double)s_time * left / total) : 0;
     char t[24], d[24], b[64];
@@ -1119,6 +1199,7 @@ void muse_nav_tick(void)
             s_gi = 0;
             s_off = 0;
             s_shown_step = -2;
+            s_said_step = -1;   /* the new route's next turn, told afresh */
             s_guide_at = 0;
             s_shown_state = 2;
             muse_nav_view(s_z, s_cx, s_cy, s_w, s_h);
