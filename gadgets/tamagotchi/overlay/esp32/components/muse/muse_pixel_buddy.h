@@ -24,6 +24,10 @@ void muse_pixel_apply(void);
 /* True for the smooth avatars: redraw by bounding box, not by cell. */
 bool muse_pixel_smooth(void);
 void muse_pixel_bbox(int *x0, int *y0, int *x1, int *y1);
+/* Roll (the avatar's Tilt setting 2): where it has rolled to, px from its
+ * place. free: on the face and idle, else it goes home. bx, by: its body's
+ * centre from the screen's; rmax: how far that centre may go. */
+void muse_pixel_roam(bool free, float bx, float by, float rmax, int *ox, int *oy);
 /* The music player's beat, so the avatar dances along. bpm 0: it stopped. */
 void muse_pixel_music(float bpm, float level);
 /* Microseconds drawing and stepping since the last call, for measuring. */

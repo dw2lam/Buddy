@@ -99,6 +99,7 @@ typedef struct {
     /* ---- Hatch stand-in ---- */
     volatile bool agent_online;
     char agent_reply[512];
+    volatile int agent_delay_ms;   /* note sent to reply (default 1800) */
 
     /* ---- misc ---- */
     volatile bool headless;

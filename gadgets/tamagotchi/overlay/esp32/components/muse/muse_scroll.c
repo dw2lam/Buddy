@@ -48,6 +48,8 @@ static int32_t s_sx, s_sy;          /* the scroll, for the frame being sent */
 static volatile bool s_paused;      /* an app is open: no pictures */
 static int s_frames;
 static int64_t s_t0;
+static int64_t s_send_us, s_last_end;   /* where a swipe's time goes: sending, and between */
+static int64_t s_gap_us;
 static lv_timer_t *s_timer;   /* frames back to back while a swipe lasts */
 
 static void send_frame(void);
@@ -164,7 +166,11 @@ static void send_frame(void)
 {
     s_sx = lv_obj_get_scroll_x(s_tv);
     s_sy = lv_obj_get_scroll_y(s_tv);
+    int64_t t = esp_timer_get_time();
+    if (s_frames) s_gap_us += t - s_last_end;
     muse_board->draw_frame(0, 0, s_w, s_h, 8, fill, NULL);
+    s_last_end = esp_timer_get_time();
+    s_send_us += s_last_end - t;
     s_frames++;
 }
 
@@ -191,6 +197,7 @@ static void on_scroll(lv_event_t *e)
         ESP_LOGI(TAG, "pictured in %d ms", (int)((esp_timer_get_time() - t_pic) / 1000));
         s_active = true;
         s_frames = 0;
+        s_send_us = s_gap_us = 0;
         s_t0 = s_moved_at = esp_timer_get_time();
         s_last_x = s_last_y = -1;
         if (!s_timer) s_timer = lv_timer_create(on_frame, 1, NULL);
@@ -209,7 +216,9 @@ static void finish(void)
         s_active = false;
         if (s_timer) lv_timer_pause(s_timer);
         int64_t us = esp_timer_get_time() - s_t0;
-        ESP_LOGI(TAG, "swipe: %d frames in %d ms (%.0f fps)", s_frames, (int)(us / 1000), s_frames * 1e6 / (double)(us ? us : 1));
+        ESP_LOGI(TAG, "swipe: %d frames in %d ms (%.0f fps); a frame sent in %d us, %d us between", s_frames,
+                 (int)(us / 1000), s_frames * 1e6 / (double)(us ? us : 1), s_frames ? (int)(s_send_us / s_frames) : 0,
+                 s_frames > 1 ? (int)(s_gap_us / (s_frames - 1)) : 0);
         lv_display_t *d = lv_obj_get_display(s_tv);
         lv_display_enable_invalidation(d, true);
         lv_obj_invalidate(lv_screen_active());   /* LVGL's again, live */

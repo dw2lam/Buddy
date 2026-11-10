@@ -53,6 +53,10 @@ void buddy_avatar_dance(buddy_avatar_t *a, float bpm);
 /* A shake: jiggle, dizzy eyes; three quickly and it frowns a while. */
 void buddy_avatar_shake(buddy_avatar_t *a);
 void buddy_avatar_set_lean(buddy_avatar_t *a, float x, float y);
+/* Rolling round the screen (its owner moves it): the turn it has rolled
+ * through, radians, clockwise; and a knock against the rim, 0..1. */
+void buddy_avatar_set_rolled(buddy_avatar_t *a, float angle);
+void buddy_avatar_bump(buddy_avatar_t *a, float strength);
 
 void buddy_avatar_step(buddy_avatar_t *a, float dt);
 

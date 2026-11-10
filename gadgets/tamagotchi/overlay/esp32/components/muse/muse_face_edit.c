@@ -96,6 +96,14 @@ static const char *l_motion(int i, char *b, size_t n) { (void)b; (void)n; return
 static int n_skin(void) { return 2; }
 static const char *l_skin(int i, char *b, size_t n) { (void)b; (void)n; return buddy_avatar_skin_name(i); }
 
+static int n_tilt(void) { return 3; }
+static const char *l_tilt(int i, char *b, size_t n)
+{
+    (void)b; (void)n;
+    static const char *const N[] = { "Off", "Lean", "Roll" };
+    return N[i < 0 || i > 2 ? 0 : i];
+}
+
 static int n_clock(void) { return 4; }
 static const char *l_clock(int i, char *b, size_t n)
 {
@@ -166,6 +174,8 @@ static const category_t CATS[] = {
         false, false, false),
     CAT("Skin", n_skin, muse_settings_avatar_skin, muse_settings_set_avatar_skin, l_skin, NULL, FOCUS_AVATAR, false, false,
         false),
+    CAT("Tilt", n_tilt, muse_settings_avatar_tilt, muse_settings_set_avatar_tilt, l_tilt, NULL, FOCUS_AVATAR, false,
+        false, false),
     CAT("Clock", n_clock, muse_settings_clock, muse_settings_set_clock, l_clock, NULL, FOCUS_STATUS, false, false, false),
     CAT("Weather", n_onoff, muse_settings_wx_comp, muse_settings_set_wx_comp, l_onoff, NULL, FOCUS_STATUS, false, false,
         false),

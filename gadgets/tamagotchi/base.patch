@@ -551,10 +551,21 @@ index ed115e8..f396e49 100644
  float muse_audio_dbfs(const int16_t *mono, size_t frames);
  
 diff --git a/esp32/components/muse/muse_chat.h b/esp32/components/muse/muse_chat.h
-index 48f0e25..2979853 100644
+index 48f0e25..de5c398 100644
 --- a/esp32/components/muse/muse_chat.h
 +++ b/esp32/components/muse/muse_chat.h
-@@ -144,6 +144,13 @@ size_t muse_hatch_turn_audio_wait(const int16_t *pcm, size_t frames, int wait_ms
+@@ -107,6 +107,10 @@ muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap);
+  * page. False until there's reply text to page.
+  */
+ bool muse_hatch_turn_caption(size_t played, char *out, size_t cap);
++/* The turn's agent says it's busy (tools, a long task). */
++bool muse_hatch_turn_busy(void);
++/* 0..1 through the message being shown, as turn_caption counts played. */
++float muse_hatch_turn_progress(size_t played);
+ 
+ /*
+  * For a caption font whose letters differ in width: pages also wrap each line
+@@ -144,6 +148,13 @@ size_t muse_hatch_turn_audio_wait(const int16_t *pcm, size_t frames, int wait_ms
   * press ends a typed turn; a typed turn is refused while a voice turn runs.
   */
  void muse_hatch_text_turn(char *text);
@@ -569,7 +580,7 @@ index 48f0e25..2979853 100644
  
  /*
 diff --git a/esp32/components/muse/muse_chat_session.cpp b/esp32/components/muse/muse_chat_session.cpp
-index 256b5b2..6b7cdb9 100644
+index 256b5b2..2ffad95 100644
 --- a/esp32/components/muse/muse_chat_session.cpp
 +++ b/esp32/components/muse/muse_chat_session.cpp
 @@ -136,9 +136,9 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
@@ -719,7 +730,37 @@ index 256b5b2..6b7cdb9 100644
      mark(M_DONE);
  #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
      /* Keep complete final text, rather than the 1 KB automatic-caption copy. */
-@@ -2065,6 +2149,12 @@ static void handle(const cmd_t &cmd)
+@@ -1568,13 +1652,20 @@ static void on_chat_ack(stream_t *s)
+     cJSON *result = cJSON_GetObjectItem(root, "result");
+     cJSON *obj = cJSON_IsObject(result) ? result : root;
+     const char *keys[] = { "message_id", "reply_to_message_id" };
++    bool named = false;
+     for (int k = 0; k < 2; k++) {
+         const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(obj, keys[k]));
+         if (id) {
+             strlcpy(s_turn.user_ids[k], id, sizeof(s_turn.user_ids[k]));
++            named = true;
+         }
+     }
+-    s_turn.acked = true;
++    /* Only an ack that names our message may filter replies by their parent
++     * (bind_msg): one cut short or unparsed would turn every reply away. */
++    s_turn.acked = named;
++    if (!named) {
++        ESP_LOGW(TAG, "chat/stream ack without our message id (%u bytes)", (unsigned)s->len);
++    }
+     mark(M_ACK);
+     ESP_LOGI(TAG, "chat/stream ack: user message %s", s_turn.user_ids[0]);
+     cJSON_Delete(root);
+@@ -2054,6 +2145,7 @@ static void handle(const cmd_t &cmd)
+     case CMD_CANCEL:
+         if (cmd.gen == s_turn.gen && !s_turn.text && s_turn.phase != P_IDLE) {
+             ESP_LOGI(TAG, "turn cancelled");
++            reply_publish();   /* what came stays on the screen (muse_reply) */
+             turn_finish();
+         }
+         break;
+@@ -2065,6 +2157,12 @@ static void handle(const cmd_t &cmd)
          }
          free(cmd.text);
          break;
@@ -732,7 +773,7 @@ index 256b5b2..6b7cdb9 100644
      case CMD_TEXT_CANCEL:
          if (s_turn.text && s_turn.phase != P_IDLE) {
              turn_fail("CANCELLED");
-@@ -2336,6 +2426,17 @@ extern "C" void muse_hatch_text_turn(char *text)
+@@ -2336,6 +2434,17 @@ extern "C" void muse_hatch_text_turn(char *text)
      }
  }
  
@@ -750,11 +791,87 @@ index 256b5b2..6b7cdb9 100644
  extern "C" void muse_hatch_text_cancel(void)
  {
      post(CMD_TEXT_CANCEL, 0);
+@@ -2353,6 +2462,21 @@ extern "C" muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
+     return MUSE_HATCH_EV_NONE;
+ }
+ 
++extern "C" bool muse_hatch_turn_busy(void) { return s_turn.phase != P_IDLE && s_turn.agent_busy; }
++
++extern "C" float muse_hatch_turn_progress(size_t played)
++{
++    /* How far through the message being shown: the last one started. */
++    const msg_t *m = nullptr;
++    for (int i = 0; i < s_turn.nmsgs; i++) {
++        const msg_t &c = s_turn.msgs[i];
++        if (c.tts >= TTS_ACTIVE && c.pcm_frames && c.pcm_start <= played) m = &c;
++    }
++    if (!m) return 0;
++    float f = (float)(played - m->pcm_start) / (float)m->pcm_frames;
++    return f > 1 ? 1 : f;
++}
++
+ extern "C" bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
+ {
+     /* The message being spoken: the last one whose speech has started. */
+diff --git a/esp32/components/muse/muse_console.c b/esp32/components/muse/muse_console.c
+index 9155ce0..a86df33 100644
+--- a/esp32/components/muse/muse_console.c
++++ b/esp32/components/muse/muse_console.c
+@@ -41,6 +41,17 @@ bool muse_console_getc(uint8_t *c)
+     return usb_serial_jtag_read_bytes(c, 1, portMAX_DELAY) == 1;
+ }
+ 
++size_t muse_console_read(uint8_t *buf, size_t n, int quiet_ms)
++{
++    size_t got = 0;
++    while (got < n) {
++        int r = usb_serial_jtag_read_bytes(buf + got, n - got, pdMS_TO_TICKS(quiet_ms));
++        if (r <= 0) break;   /* nothing for quiet_ms */
++        got += (size_t)r;
++    }
++    return got;
++}
++
+ /* A stalled host must not keep the UI snapshot timer holding its lock.
+  * Queue each line in one driver call: the ring takes all of it or none. */
+ bool muse_console_write(const void *buf, size_t n)
+@@ -159,6 +170,17 @@ bool muse_console_write(const void *buf, size_t n)
+     return uart_write_bytes(PORT, buf, n) == (int)n;
+ }
+ 
++size_t muse_console_read(uint8_t *buf, size_t n, int quiet_ms)
++{
++    size_t got = 0;
++    while (got < n) {
++        int r = uart_read_bytes(PORT, buf + got, n - got, pdMS_TO_TICKS(quiet_ms));
++        if (r <= 0) break;
++        got += (size_t)r;
++    }
++    return got;
++}
++
+ bool muse_console_host(void)
+ {
+     return false;
+diff --git a/esp32/components/muse/muse_console.h b/esp32/components/muse/muse_console.h
+index a042333..7a80925 100644
+--- a/esp32/components/muse/muse_console.h
++++ b/esp32/components/muse/muse_console.h
+@@ -33,6 +33,9 @@
+ esp_err_t muse_console_install(size_t rx_buf);
+ /* Blocks for the next byte; false on a driver error. */
+ bool muse_console_getc(uint8_t *c);
++/* Up to n bytes of a run of raw data after a command (sd.put): fewer if
++ * nothing comes for quiet_ms. */
++size_t muse_console_read(uint8_t *buf, size_t n, int quiet_ms);
+ /* False if the complete buffer could not be queued. USB waits are bounded. */
+ bool muse_console_write(const void *buf, size_t n);
+ /* A USB host is reading the port. A UART bridge can't tell: false. */
 diff --git a/esp32/components/muse/muse_input.c b/esp32/components/muse/muse_input.c
-index 7c579bb..357a279 100644
+index 7c579bb..1fd77f8 100644
 --- a/esp32/components/muse/muse_input.c
 +++ b/esp32/components/muse/muse_input.c
-@@ -15,15 +15,27 @@
+@@ -15,15 +15,28 @@
   */
  
  #include "muse_input.h"
@@ -776,13 +893,14 @@ index 7c579bb..357a279 100644
  #include <string.h>
 +#include <sys/stat.h>
  
++#include "esp_rom_crc.h"
  #include "esp_attr.h"
  #include "esp_heap_caps.h"
 +#include "esp_timer.h"
  #include "esp_log.h"
  #include "freertos/task.h"
  #include "sdkconfig.h"
-@@ -41,6 +53,8 @@
+@@ -41,6 +54,8 @@
  #include "muse_mem.h"
  #include "muse_menu.h"
  #include "muse_settings.h"
@@ -791,7 +909,7 @@ index 7c579bb..357a279 100644
  #if !CONFIG_MUSE_UI_FREEINK
  #include "muse_settings_ui.h"   /* LVGL only; e-paper builds use FreeInk */
  #endif
-@@ -66,6 +80,13 @@ void muse_input_touch_talk(bool pressed)
+@@ -66,6 +81,13 @@ void muse_input_touch_talk(bool pressed)
      atomic_fetch_or(&s_touch_talk_events, pressed ? MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_RELEASE);
  }
  
@@ -805,7 +923,15 @@ index 7c579bb..357a279 100644
  static const char *TAG = "muse_input";
  
  #define POLL_MS 10
-@@ -440,6 +461,8 @@ static void check_sleep(void)
+@@ -84,6 +106,7 @@ static const char *TAG = "muse_input";
+ 
+ #define SERIAL_RX 1024         /* the driver drops what doesn't fit, so a console line must */
+ #define SERIAL_LINE 1024
++#define PUT_CHUNK (SERIAL_RX - 128)   /* sd.put: 896 bytes an ack */
+ #define CHAT_MAX (192 * 1024)  /* a typed message, assembled from "chat+=" lines */
+ 
+ static QueueHandle_t s_queue;
+@@ -440,6 +463,8 @@ static void check_sleep(void)
          return;
      }
      if (muse_voice_in_call()) return;
@@ -814,7 +940,7 @@ index 7c579bb..357a279 100644
      int after = muse_settings_sleep_s();
      float mode_t;
      if (after && !muse_state_asleep() && muse_state_mode(&mode_t) == MUSE_MODE_IDLE
-@@ -448,6 +471,31 @@ static void check_sleep(void)
+@@ -448,6 +473,31 @@ static void check_sleep(void)
      }
  }
  
@@ -846,7 +972,7 @@ index 7c579bb..357a279 100644
  static void set_cpu_low(bool low)
  {
  #if CONFIG_PM_ENABLE
-@@ -710,6 +758,7 @@ static void input_task(void *arg)
+@@ -710,6 +760,7 @@ static void input_task(void *arg)
          }
  
          TickType_t now = xTaskGetTickCount();
@@ -854,7 +980,7 @@ index 7c579bb..357a279 100644
          if (now - checked >= pdMS_TO_TICKS(SLEEP_CHECK_MS)) {
              checked = now;
              check_sleep();
-@@ -843,6 +892,17 @@ static void set_face(const char *name)
+@@ -843,6 +894,17 @@ static void set_face(const char *name)
   * Console-only commands; false for setup commands. Their buffers are taken
   * per command: without PSRAM, static ones would hold internal RAM for good.
   */
@@ -872,7 +998,7 @@ index 7c579bb..357a279 100644
  static bool console_command(char *line, bool whole)
  {
      if (whole && s_console_hook && s_console_hook(line)) {
-@@ -880,6 +940,378 @@ static bool console_command(char *line, bool whole)
+@@ -880,6 +942,410 @@ static bool console_command(char *line, bool whole)
          return true;
      }
  #endif
@@ -892,8 +1018,9 @@ index 7c579bb..357a279 100644
 +        return true;
 +    }
 +    if (!strncmp(line, "sd.put=", 7)) {
-+        /* sd.put=PATH,SIZE, then SIZE raw bytes, acknowledged every 256: the
-+         * console's receive buffer is small and drops what overflows it. */
++        /* sd.put=PATH,SIZE, then SIZE raw bytes, acknowledged every PUT_CHUNK:
++         * the console's receive buffer (SERIAL_RX) drops what overflows it,
++         * and filled to the brim it now and then lost a byte. */
 +        char *comma = strrchr(line, ',');
 +        if (!comma) return true;
 +        *comma = 0;
@@ -904,21 +1031,52 @@ index 7c579bb..357a279 100644
 +            *c = '/';
 +        }
 +        FILE *f = fopen(line + 7, "wb");
-+        uint8_t *buf = heap_caps_malloc(4096, MUSE_BIG_CAPS);
++        uint8_t *buf = heap_caps_malloc(SERIAL_RX, MUSE_BIG_CAPS);
++        char *fbuf = heap_caps_malloc(16384, MUSE_BIG_CAPS);
++        if (f && fbuf) setvbuf(f, fbuf, _IOFBF, 16384);   /* the card in 16 KB writes */
 +        printf("@put %s\n", f && buf ? "go" : "fail");
 +        fflush(stdout);
-+        while (f && buf && left > 0) {
-+            int n = left > 256 ? 256 : (int)left, got = 0;
-+            while (got < n) {
-+                if (muse_console_getc(buf + got)) got++;
-+            }
-+            fwrite(buf, 1, (size_t)n, f);
++        bool ok = f && buf;
++#if CONFIG_PM_ENABLE
++        /* Awake throughout: asleep, the USB port loses what comes meanwhile. */
++        static esp_pm_lock_handle_t awake;
++        if (!awake) esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "sd.put", &awake);
++        if (awake) esp_pm_lock_acquire(awake);
++#endif
++        while (ok && left > 0) {
++            muse_state_poke();   /* nor does the screen's auto-sleep come */
++            int n = left > PUT_CHUNK ? PUT_CHUNK : (int)left;
++            /* The sender gone quiet: give up, so what it sends next is read
++             * as a command again, not as the rest of this file. */
++            ok = muse_console_read(buf, (size_t)n, 5000) == (size_t)n && fwrite(buf, 1, (size_t)n, f) == (size_t)n;
 +            left -= n;
-+            printf("@put.ok\n");
++            printf(ok ? "@put.ok\n" : "@put fail\n");
 +            fflush(stdout);
 +        }
 +        if (f) fclose(f);
++        if (f && !ok) remove(line + 7);
++#if CONFIG_PM_ENABLE
++        if (awake) esp_pm_lock_release(awake);
++#endif
++        free(fbuf);
 +        free(buf);
++        return true;
++    }
++    if (!strncmp(line, "sd.sum=", 7)) {
++        /* A file's size and CRC-32, to check a copy. */
++        FILE *f = fopen(line + 7, "rb");
++        uint8_t *b = heap_caps_malloc(16384, MUSE_BIG_CAPS);
++        uint32_t crc = 0;
++        long size = 0;
++        size_t n;
++        while (f && b && (n = fread(b, 1, 16384, f)) > 0) {
++            crc = esp_rom_crc32_le(crc, b, (uint32_t)n);
++            size += (long)n;
++        }
++        printf("@sum %ld %08lx%s\n", f ? size : -1L, (unsigned long)crc, f ? "" : " missing");
++        if (f) fclose(f);
++        free(b);
++        fflush(stdout);
 +        return true;
 +    }
 +    if (!strncmp(line, "sd.get=", 7)) {
@@ -1251,7 +1409,7 @@ index 7c579bb..357a279 100644
      if (!strcmp(line, "status")) {
          size_t cap = 1024;   /* long SSID, host and VM names escaped: past 512 */
          char *json = heap_caps_malloc(cap, MUSE_BIG_CAPS);
-@@ -922,6 +1354,14 @@ static bool console_command(char *line, bool whole)
+@@ -922,6 +1388,14 @@ static bool console_command(char *line, bool whole)
          muse_ui_bench_demo(!strcmp(line, "ui.demo=1"));
          return true;
      }
@@ -1588,7 +1746,7 @@ index 57edbf8..ca74c5d 100644
 +    return err;
  }
 diff --git a/esp32/components/muse/muse_settings.c b/esp32/components/muse/muse_settings.c
-index 44174f5..f60f208 100644
+index 44174f5..8590b9a 100644
 --- a/esp32/components/muse/muse_settings.c
 +++ b/esp32/components/muse/muse_settings.c
 @@ -17,6 +17,7 @@
@@ -1625,7 +1783,7 @@ index 44174f5..f60f208 100644
 +    /* Dancing follows music only (the old always-dancing "av_dance" is retired). */
 +    s.avatar_dance = 1;
 +    load_u8("av_mdance", &s.avatar_dance);
-+    s.avatar_tilt = 1;
++    s.avatar_tilt = 2;   /* 0 off, 1 leans, 2 rolls round the screen */
 +    load_u8("av_tilt", &s.avatar_tilt);
 +    load_u8("home", &s.home);
 +    load_u8("glow_st", &s.glow_style);
@@ -2842,7 +3000,7 @@ index 79930f4..e210cad 100644
  
  void muse_state_init(void);
 diff --git a/esp32/components/muse/muse_ui.c b/esp32/components/muse/muse_ui.c
-index 2d617ea..93f192a 100644
+index 2d617ea..12ff18c 100644
 --- a/esp32/components/muse/muse_ui.c
 +++ b/esp32/components/muse/muse_ui.c
 @@ -14,6 +14,24 @@
@@ -3138,7 +3296,7 @@ index 2d617ea..93f192a 100644
  /* Icons beside the physical buttons, in place of an instruction caption. */
  static void build_button_icons(lv_obj_t *face)
  {
-@@ -526,23 +682,60 @@ static void build_button_icons(lv_obj_t *face)
+@@ -526,23 +682,61 @@ static void build_button_icons(lv_obj_t *face)
          }
          lv_obj_add_event_cb(s_mic_icon, on_touch_mic, LV_EVENT_ALL, NULL);
      }
@@ -3179,8 +3337,9 @@ index 2d617ea..93f192a 100644
  {
      (void)e;
 +#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175
-+    if (muse_state_mode(NULL) == MUSE_MODE_THINKING) {
-+        muse_voice_stop_waiting();   /* the reply still reaches the Muse app */
++    muse_mode_t m = muse_state_mode(NULL);
++    if (m == MUSE_MODE_THINKING || m == MUSE_MODE_SPEAKING) {
++        muse_voice_stop_waiting();   /* waiting: the reply still reaches the app; reading: the whole reply */
 +        return;
 +    }
 +#endif
@@ -3199,7 +3358,7 @@ index 2d617ea..93f192a 100644
  static const lv_font_t *font_pick(const lv_font_t *full, const lv_font_t *compact)
  {
      return s_small ? compact : full;
-@@ -566,7 +759,7 @@ static const lv_font_t *caption_font(void)
+@@ -566,7 +760,7 @@ static const lv_font_t *caption_font(void)
  #if CONFIG_MUSE_CJK_FONT
      static lv_font_t font;
      if (!font.get_glyph_dsc) {
@@ -3208,7 +3367,7 @@ index 2d617ea..93f192a 100644
          font.fallback = &CJK_FONT;
  #if CONFIG_MUSE_LATIN_FONT
          static lv_font_t cjk;   /* and a copy of that for accented letters among CJK */
-@@ -577,7 +770,7 @@ static const lv_font_t *caption_font(void)
+@@ -577,7 +771,7 @@ static const lv_font_t *caption_font(void)
      }
      return &font;
  #else
@@ -3217,7 +3376,7 @@ index 2d617ea..93f192a 100644
  #endif
  }
  
-@@ -585,7 +778,7 @@ static const lv_font_t *caption_font(void)
+@@ -585,7 +779,7 @@ static const lv_font_t *caption_font(void)
   * there, 2 px apart with 2 px above and below. */
  static int caption_band_h(void)
  {
@@ -3226,7 +3385,7 @@ index 2d617ea..93f192a 100644
  }
  
  /* Where the small screen's band sits: full width along the bottom, above the
-@@ -648,7 +841,7 @@ static void set_caption_font(const char *caption)
+@@ -648,7 +842,7 @@ static void set_caption_font(const char *caption)
          return;
      }
  #endif
@@ -3235,7 +3394,7 @@ index 2d617ea..93f192a 100644
  #if CONFIG_MUSE_LATIN_FONT
      if (muse_text_has_latin(caption)) {
          font = &muse_font_latin_16;
-@@ -660,7 +853,7 @@ static void set_caption_font(const char *caption)
+@@ -660,7 +854,7 @@ static void set_caption_font(const char *caption)
      lv_obj_set_height(s_caption_lbl, caption_band_h());
      /* Replies are paged to fit; the firmware's own captions are whole, so an
       * accented one longer than the line rolls by rather than ending in dots. */
@@ -3244,7 +3403,7 @@ index 2d617ea..93f192a 100644
                                                                      : LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
  }
  #endif
-@@ -677,6 +870,13 @@ static lv_obj_t *make_label(lv_obj_t *parent, const lv_font_t *font, uint32_t co
+@@ -677,6 +871,13 @@ static lv_obj_t *make_label(lv_obj_t *parent, const lv_font_t *font, uint32_t co
  
  static void show_speaker(bool on)
  {
@@ -3258,7 +3417,7 @@ index 2d617ea..93f192a 100644
      /* Off is the one that stands out, like a lit flashlight button. */
      lv_obj_set_style_bg_color(s_speaker, lv_color_hex(on ? COLOR_METER_OFF : COLOR_LIT), 0);
      lv_obj_set_style_text_color(s_speaker_icon, lv_color_hex(on ? COLOR_DIM : 0x000000), 0);
-@@ -746,7 +946,15 @@ static void build_speaker(lv_obj_t *face, int x, int y)
+@@ -746,7 +947,15 @@ static void build_speaker(lv_obj_t *face, int x, int y)
      for (size_t i = 0; i < sizeof(EVENTS) / sizeof(EVENTS[0]); i++) {
          lv_obj_add_event_cb(s_speaker, on_speaker_event, EVENTS[i], NULL);
      }
@@ -3274,7 +3433,7 @@ index 2d617ea..93f192a 100644
      lv_obj_center(s_speaker_icon);
      lv_obj_align(s_speaker, LV_ALIGN_CENTER, x, y);
      show_speaker(muse_settings_speaker_on());
-@@ -938,7 +1146,7 @@ static void build_answer(lv_obj_t *face, int ring_in)
+@@ -938,7 +1147,7 @@ static void build_answer(lv_obj_t *face, int ring_in)
      lv_obj_remove_flag(s_reply_lbl, LV_OBJ_FLAG_SCROLLABLE);
      lv_obj_add_flag(s_reply_lbl, LV_OBJ_FLAG_HIDDEN);
  #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
@@ -3283,7 +3442,7 @@ index 2d617ea..93f192a 100644
      lv_obj_align(s_review_position, LV_ALIGN_BOTTOM_MID, 0, -30);
      lv_obj_add_flag(s_review_position, LV_OBJ_FLAG_HIDDEN);
  #endif
-@@ -1082,7 +1290,7 @@ static void apply_text_size(void)
+@@ -1082,7 +1291,7 @@ static void apply_text_size(void)
          lines = 1;   /* the columns below divide by it */
      }
      int cols;
@@ -3292,7 +3451,7 @@ index 2d617ea..93f192a 100644
          cols = (s_w - 6) / 8;
          /* A third of the caption spare for characters wider than a byte. */
          while (lines > 1 && (cols + 1) * lines > MUSE_CAPTION_MAX * 2 / 3) {
-@@ -1138,7 +1346,16 @@ static void build_screen(void)
+@@ -1138,7 +1347,16 @@ static void build_screen(void)
          lv_obj_set_style_bg_color(s_tv, lv_color_black(), 0);
          lv_obj_set_style_bg_opa(s_tv, LV_OPA_COVER, 0);
          lv_obj_set_scrollbar_mode(s_tv, LV_SCROLLBAR_MODE_OFF);
@@ -3310,7 +3469,7 @@ index 2d617ea..93f192a 100644
          /* It never scrolls, but LVGL would size its scrollbars from all its
           * children every time it draws any part of it. */
          lv_obj_set_scrollbar_mode(s_face, LV_SCROLLBAR_MODE_OFF);
-@@ -1146,8 +1363,23 @@ static void build_screen(void)
+@@ -1146,8 +1364,23 @@ static void build_screen(void)
           * shows as a different-coloured square around the character. */
          lv_obj_set_style_bg_color(s_face, lv_color_black(), 0);
          lv_obj_set_style_bg_opa(s_face, LV_OPA_COVER, 0);
@@ -3334,7 +3493,7 @@ index 2d617ea..93f192a 100644
          face = s_face;
      }
  
-@@ -1184,7 +1416,7 @@ static void build_screen(void)
+@@ -1184,7 +1417,7 @@ static void build_screen(void)
       * whose blank bottom rows can tuck in behind the meter.
       */
      int ring_in = (s_w < s_h ? s_w : s_h) / 2 - 10;   /* the ring's inner edge */
@@ -3343,7 +3502,7 @@ index 2d617ea..93f192a 100644
      int cap_bottom = 179;                              /* a 466 px circle's; fine for rectangles */
      if (muse_board->round) {
          cap_bottom = (int)sqrtf((float)(ring_in * ring_in - CAPTION_W * CAPTION_W / 4)) - 3;
-@@ -1205,7 +1437,8 @@ static void build_screen(void)
+@@ -1205,7 +1438,8 @@ static void build_screen(void)
      lv_obj_align(s_canvas, LV_ALIGN_CENTER, 0, s_big_y);
      s_muse_y = s_big_y;
      lv_obj_add_flag(s_canvas, LV_OBJ_FLAG_CLICKABLE);
@@ -3353,7 +3512,7 @@ index 2d617ea..93f192a 100644
      if (s_ring) {
          /* The canvas's black corners reach the bezel; keep the ring on top. */
          lv_obj_move_foreground(s_ring);
-@@ -1213,7 +1446,7 @@ static void build_screen(void)
+@@ -1213,7 +1447,7 @@ static void build_screen(void)
      build_button_icons(face);
  
      /* Status line: connectivity icons + power. */
@@ -3362,7 +3521,7 @@ index 2d617ea..93f192a 100644
      lv_obj_remove_style_all(status);
      lv_obj_remove_flag(status, LV_OBJ_FLAG_SCROLLABLE);
      lv_obj_set_size(status, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-@@ -1223,11 +1456,40 @@ static void build_screen(void)
+@@ -1223,11 +1457,40 @@ static void build_screen(void)
      lv_obj_align(status, LV_ALIGN_TOP_MID, 0, muse_board->rim_controls ? 40 : s_small ? 1 : 20 + s_dy);
      s_wifi_icon = make_label(status, &lv_font_montserrat_14, COLOR_DIM);
      s_ble_icon = make_label(status, &lv_font_montserrat_14, COLOR_DIM);
@@ -3405,7 +3564,7 @@ index 2d617ea..93f192a 100644
      lv_obj_set_style_text_letter_space(s_state_lbl, s_small ? 1 : 2, 0);
      lv_obj_align(s_state_lbl, LV_ALIGN_TOP_MID, 0, muse_board->rim_controls ? 64 : s_small ? 22 : 40 + s_dy);
      lv_obj_set_flag(s_state_lbl, LV_OBJ_FLAG_HIDDEN, s_small && !s_tall && s_h < 200);
-@@ -1236,15 +1498,15 @@ static void build_screen(void)
+@@ -1236,15 +1499,15 @@ static void build_screen(void)
       * more than one on the bench, the screen says which one to pick in the
       * Muse app. update_chrome() fills it in, shortens it to the hex tail on a
       * screen too narrow for the whole thing, and empties it once paired. */
@@ -3425,7 +3584,7 @@ index 2d617ea..93f192a 100644
          lv_label_set_long_mode(s_state_lbl, LV_LABEL_LONG_MODE_DOTS);
          lv_label_set_long_mode(s_name_lbl, LV_LABEL_LONG_MODE_DOTS);
      }
-@@ -1252,7 +1514,7 @@ static void build_screen(void)
+@@ -1252,7 +1515,7 @@ static void build_screen(void)
       * these rows, so there's nowhere to put this without covering the face. */
      lv_obj_set_flag(s_name_lbl, LV_OBJ_FLAG_HIDDEN, s_small && !s_tall && s_h < 200);
  
@@ -3434,7 +3593,7 @@ index 2d617ea..93f192a 100644
      if (s_small) {
          /* Two lines over the bottom of the face, on a dark band so they stay
           * legible. A tall screen has room to keep them above the mic icon. */
-@@ -1366,8 +1628,10 @@ static void on_cover_event(lv_event_t *e)
+@@ -1366,8 +1629,10 @@ static void on_cover_event(lv_event_t *e)
           * doesn't land on whatever is underneath. */
          muse_state_set_asleep(false);
          lv_obj_set_style_bg_opa(s_cover, LV_OPA_TRANSP, 0);
@@ -3447,7 +3606,7 @@ index 2d617ea..93f192a 100644
      }
  }
  
-@@ -1438,6 +1702,7 @@ static void on_any_press(lv_event_t *e)
+@@ -1438,6 +1703,7 @@ static void on_any_press(lv_event_t *e)
          muse_input_touch_talk(false);
      }
      muse_state_poke();
@@ -3455,7 +3614,7 @@ index 2d617ea..93f192a 100644
  }
  
  static lv_obj_t *make_control_icon(lv_obj_t *scr, const muse_button_hint_t *pos,
-@@ -1504,7 +1769,7 @@ static void build_overlays(void)
+@@ -1504,7 +1770,7 @@ static void build_overlays(void)
      s_camera_hint = lv_btn_create(scr);
      lv_obj_set_size(s_camera_hint, 244, 46);
      lv_obj_align(s_camera_hint, LV_ALIGN_BOTTOM_MID, 0, -20);
@@ -3464,7 +3623,7 @@ index 2d617ea..93f192a 100644
      lv_obj_set_style_bg_opa(s_camera_hint, LV_OPA_90, 0);
      lv_obj_set_style_border_color(s_camera_hint, lv_color_hex(COLOR_ACCENT), 0);
      lv_obj_set_style_border_width(s_camera_hint, 2, 0);
-@@ -1553,7 +1818,7 @@ static void build_overlays(void)
+@@ -1553,7 +1819,7 @@ static void build_overlays(void)
      lv_obj_set_style_pad_row(s_pair, s_small ? 4 : 10, 0);
      lv_obj_set_style_radius(s_pair, s_small ? 10 : 24, 0);
      lv_obj_set_style_bg_opa(s_pair, LV_OPA_COVER, 0);
@@ -3473,7 +3632,7 @@ index 2d617ea..93f192a 100644
      lv_obj_set_style_border_color(s_pair, lv_color_hex(COLOR_ACCENT), 0);
      lv_obj_set_style_border_width(s_pair, 2, 0);
      lv_obj_remove_flag(s_pair, LV_OBJ_FLAG_SCROLLABLE);
-@@ -1582,8 +1847,154 @@ static void build_overlays(void)
+@@ -1582,8 +1848,154 @@ static void build_overlays(void)
      if (s_indev) {
          lv_indev_add_event_cb(s_indev, on_any_press, LV_EVENT_PRESSED, NULL);
      }
@@ -3517,8 +3676,8 @@ index 2d617ea..93f192a 100644
 +    int rise = (int)(-lv_obj_get_style_translate_y(s_bar, 0));
 +    bar_place(rise * v / 256, (lv_opa_t)(lv_obj_get_style_opa(s_bar, 0) * v / 256));
 +    if (v == 0) lv_obj_add_flag(s_bar, LV_OBJ_FLAG_HIDDEN);
-+}
-+
+ }
+ 
 +static void bar_settle(void)
 +{
 +    lv_anim_t a;
@@ -3559,8 +3718,8 @@ index 2d617ea..93f192a 100644
 +            else muse_ui_show_apps();
 +        }
 +    }
- }
- 
++}
++
 +static void build_edge(void)
 +{
 +    s_bar = lv_obj_create(lv_layer_top());
@@ -3628,7 +3787,7 @@ index 2d617ea..93f192a 100644
  static void apply_brightness(int pct)
  {
      if (pct != s_brightness) {
-@@ -1597,39 +2008,92 @@ bool muse_ui_dark(void)
+@@ -1597,39 +2009,92 @@ bool muse_ui_dark(void)
      return s_dark;
  }
  
@@ -3731,7 +3890,7 @@ index 2d617ea..93f192a 100644
      }
      return s_dark;
  }
-@@ -1663,17 +2127,24 @@ static void update_chrome(float now)
+@@ -1663,17 +2128,24 @@ static void update_chrome(float now)
      if (s_tv) {
          int page = lv_tileview_get_tile_active(s_tv) == s_settings;
          bool subpage = muse_settings_ui_in_subpage();
@@ -3760,7 +3919,7 @@ index 2d617ea..93f192a 100644
      }
  
      /* Joining, the icon blinks: the compact layout has no state label. */
-@@ -1704,7 +2175,7 @@ static void update_chrome(float now)
+@@ -1704,7 +2176,7 @@ static void update_chrome(float now)
       * read layout unhides it on the way out. A narrow screen gets the hex tail
       * on its own, which is the part that differs between two of them, rather
       * than a head that ends in dots before it gets there. */
@@ -3769,7 +3928,7 @@ index 2d617ea..93f192a 100644
      int name_cw = lv_font_get_glyph_width(name_font, 'M', ' ');
      const char *shown = paired ? "" : b.name;
  #if LV_USE_SNAPSHOT
-@@ -1811,7 +2282,7 @@ static void update_power(float now)
+@@ -1811,7 +2283,7 @@ static void update_power(float now)
          snprintf(buf, sizeof(buf), muse_lang_status("BATTERY %d%%"), p.battery_pct);
      }
      if (strcmp(buf, lv_label_get_text(s_power_lbl)) != 0) {
@@ -3778,7 +3937,7 @@ index 2d617ea..93f192a 100644
          lv_label_set_text(s_power_lbl, buf);
      }
  }
-@@ -1847,7 +2318,7 @@ static void set_full_reply(bool on)
+@@ -1847,7 +2319,7 @@ static void set_full_reply(bool on)
  #if CONFIG_MUSE_CJK_FONT || CONFIG_MUSE_LATIN_FONT
          set_caption_font(lv_label_get_text(s_caption_lbl));   /* the band's font, padding, height and long mode */
  #else
@@ -3787,7 +3946,7 @@ index 2d617ea..93f192a 100644
          lv_obj_set_style_pad_hor(s_caption_lbl, 0, 0);
  #endif
      }
-@@ -1881,7 +2352,7 @@ static void update_status(muse_mode_t mode, float now)
+@@ -1881,7 +2353,7 @@ static void update_status(muse_mode_t mode, float now)
  
      if (name != s_shown_name) {
          const char *shown = muse_lang_status(name);
@@ -3796,7 +3955,7 @@ index 2d617ea..93f192a 100644
          lv_label_set_text(s_state_lbl, shown);
          s_shown_name = name;
      }
-@@ -1892,7 +2363,7 @@ static void update_status(muse_mode_t mode, float now)
+@@ -1892,7 +2364,7 @@ static void update_status(muse_mode_t mode, float now)
          } else {
              lv_obj_set_style_bg_color(s_bar, lv_color_hex(accent), 0);
          }
@@ -3805,7 +3964,7 @@ index 2d617ea..93f192a 100644
          s_shown_state = (int)mode;
          s_shown_status_accent = accent;
          s_shown_lit = -1;
-@@ -1931,7 +2402,7 @@ static void update_status(muse_mode_t mode, float now)
+@@ -1931,7 +2403,7 @@ static void update_status(muse_mode_t mode, float now)
      }
  
      /* The mic's meter; a reply's page has the room while answering. */
@@ -3814,7 +3973,7 @@ index 2d617ea..93f192a 100644
      set_meter_visible(meter);
      if (meter && !s_small) {
          int lit = (int)lroundf(s_level * METER_SEGS);
-@@ -2037,8 +2508,67 @@ static void update_status(muse_mode_t mode, float now)
+@@ -2037,8 +2509,67 @@ static void update_status(muse_mode_t mode, float now)
  }
  
  static volatile bool s_snapshot;
@@ -3882,7 +4041,7 @@ index 2d617ea..93f192a 100644
  void muse_ui_bench_page(bool settings)
  {
      s_bench_page = settings ? 1 : 0;   /* applied in the LVGL task */
-@@ -2088,13 +2618,259 @@ void muse_ui_request_snapshot(void)
+@@ -2088,13 +2619,282 @@ void muse_ui_request_snapshot(void)
      s_snapshot = true;
  }
  
@@ -4122,6 +4281,29 @@ index 2d617ea..93f192a 100644
 +    s_still_valid = true;
 +}
 +
++/* Roll: the avatar's canvas moved to where it has rolled, on the face at
++ * rest only (anything else and it rolls home first). */
++static int s_roam_x, s_roam_y;
++static void roam(muse_mode_t mode)
++{
++    if (!s_canvas || !muse_board->round) return;
++    int px = (int)s_muse_src.header.w;
++    bool free = !s_edit && !s_dim && mode == MUSE_MODE_IDLE && px == s_canvas_px && s_muse_y == s_big_y &&
++                !s_image_dsc.data && !muse_state_asleep();
++    int x0 = 0, y0 = 0, x1 = px - 1, y1 = px - 1;
++    if (muse_pixel_smooth()) muse_pixel_bbox(&x0, &y0, &x1, &y1);
++    float half = (float)(x1 - x0 > y1 - y0 ? x1 - x0 : y1 - y0) / 2;
++    float bx = (float)(x0 + x1) / 2 - (float)px / 2, by = (float)(y0 + y1) / 2 - (float)px / 2 + (float)s_muse_y;
++    int ox, oy;
++    muse_pixel_roam(free, bx, by, (float)s_w / 2 - half - 6, &ox, &oy);
++    if (ox != s_roam_x || oy != s_roam_y) {
++        s_roam_x = ox;
++        s_roam_y = oy;
++        lv_obj_set_style_translate_x(s_canvas, ox, 0);
++        lv_obj_set_style_translate_y(s_canvas, oy, 0);
++    }
++}
++
  static void frame_tick(lv_timer_t *timer)
  {
 +    int64_t t0 = esp_timer_get_time();
@@ -4144,7 +4326,7 @@ index 2d617ea..93f192a 100644
      }
  #endif
      update_control_hints(muse_state_mode(NULL));
-@@ -2119,6 +2895,18 @@ static void frame_tick(lv_timer_t *timer)
+@@ -2119,6 +2919,18 @@ static void frame_tick(lv_timer_t *timer)
      if (update_sleep()) {
          return;
      }
@@ -4163,7 +4345,7 @@ index 2d617ea..93f192a 100644
  #if CONFIG_MUSE_VIDEO
      if (muse_video_tick()) {
          muse_menu_close();
-@@ -2133,11 +2921,14 @@ static void frame_tick(lv_timer_t *timer)
+@@ -2133,11 +2945,14 @@ static void frame_tick(lv_timer_t *timer)
      if (s_image_dsc.data) {
          return;   /* the image covers the face */
      }
@@ -4181,7 +4363,13 @@ index 2d617ea..93f192a 100644
  
      /* Fast attack, slow release keeps the mouth and meter lively but readable. */
      float level = muse_state_level();
-@@ -2161,6 +2952,8 @@ static void frame_tick(lv_timer_t *timer)
+@@ -2156,11 +2971,14 @@ static void frame_tick(lv_timer_t *timer)
+     };
+     if (!muse_board->epaper || mode != s_last_epaper_pose) {
+         muse_pixel_render(&pose);
++        roam(mode);
+         invalidate_muse();
+         s_last_epaper_pose = mode;
      }
  
      update_status(mode, now);
@@ -4190,7 +4378,7 @@ index 2d617ea..93f192a 100644
  }
  
  esp_err_t muse_ui_start(void)
-@@ -2207,11 +3000,29 @@ esp_err_t muse_ui_start(void)
+@@ -2207,11 +3025,29 @@ esp_err_t muse_ui_start(void)
      build_screen();
      if (s_settings) {
          muse_settings_ui_build(s_settings);
@@ -4220,7 +4408,7 @@ index 2d617ea..93f192a 100644
      s_ready = true;
      muse_board->display_unlock();
  
-@@ -2229,6 +3040,66 @@ void muse_ui_show_face(void)
+@@ -2229,6 +3065,66 @@ void muse_ui_show_face(void)
      lv_tileview_set_tile(s_tv, s_face, muse_board->epaper ? LV_ANIM_OFF : LV_ANIM_ON);
  }
  
@@ -4287,7 +4475,7 @@ index 2d617ea..93f192a 100644
  void muse_ui_set_swipe_enabled(bool enabled)
  {
      if (!s_tv) {
-@@ -2240,6 +3111,11 @@ void muse_ui_set_swipe_enabled(bool enabled)
+@@ -2240,6 +3136,11 @@ void muse_ui_set_swipe_enabled(bool enabled)
      s_next_settings_tick = 0;
  }
  
@@ -4364,7 +4552,7 @@ index a671bbc..86bbae9 100644
  void muse_ui_bench_demo(bool enabled);
  #endif
 diff --git a/esp32/components/muse/muse_voice.c b/esp32/components/muse/muse_voice.c
-index 3765547..fc97786 100644
+index 3765547..a89e1c3 100644
 --- a/esp32/components/muse/muse_voice.c
 +++ b/esp32/components/muse/muse_voice.c
 @@ -415,6 +415,26 @@ static bool record(bool barge_in, size_t *held, char *why, size_t cap)
@@ -4394,7 +4582,7 @@ index 3765547..fc97786 100644
  /*
   * Plays Hatch's reply as it arrives, with its text as the caption. Returns
   * true if interrupted by a new press. *delivered: the VM has the note.
-@@ -422,7 +442,8 @@ static void go_idle(const char *caption);
+@@ -422,14 +442,17 @@ static void go_idle(const char *caption);
  static bool hatch_reply(bool *delivered)
  {
      muse_state_set_mode(MUSE_MODE_THINKING);
@@ -4404,31 +4592,88 @@ index 3765547..fc97786 100644
      static int16_t buf[MUSE_AUDIO_CHUNK];
      static const int16_t silence[MUSE_AUDIO_CHUNK];
      char text[96];
-@@ -469,6 +490,23 @@ static bool hatch_reply(bool *delivered)
+     static char page[MUSE_CAPTION_MAX];
+     char incomplete[sizeof(text)] = "";
+-    bool done = false, speaking = false, replied = false;
++    bool done = false, speaking = false, replied = false, working_shown = false;
+     size_t played = 0;
++    int shown_secs = 0;
++    int64_t n_quiet_since = 0;   /* reading, but nothing more to read since */
+     int64_t t0 = esp_timer_get_time();
+     *delivered = false;
+     for (;;) {
+@@ -469,6 +492,50 @@ static bool hatch_reply(bool *delivered)
                  break;
              }
          }
-+        if (!speaking && !replied && esp_timer_get_time() - t0 > 12000000) {
-+            static int64_t hinted;
-+            if (hinted != t0) {
-+                hinted = t0;
-+                muse_state_set_caption("STILL WORKING - TAP MUSE TO STOP WAITING");
++        int64_t now = esp_timer_get_time();
++        if (!speaking && !replied) {
++            /* Waiting: what for, and for how long, each second. */
++            int secs = (int)((now - t0) / 1000000);
++            if (secs != shown_secs && secs >= 1) {
++                shown_secs = secs;
++                const char *tap = secs >= 12 ? "\nTAP MUSE TO STOP WAITING" : "";
++                if (!*delivered) {
++                    muse_state_set_caption("%s - %ds%s", s_sending, secs, tap);
++                } else if (muse_hatch_turn_busy()) {
++                    muse_state_set_caption("MUSE IS WORKING - %ds%s", secs, tap);
++                } else {
++                    muse_state_set_caption("MUSE IS THINKING - %ds%s", secs, tap);
++                }
 +            }
 +        }
-+        if (s_stop_wait && !speaking) {
-+            /* Tapped while Muse works: stop waiting here; the reply still
-+             * comes to the chat in the Muse app. */
++        if (speaking) {
++            /* Reading the reply: the ring fills as it goes. Between messages
++             * (Muse still at work) say so, and a tap can stop there. */
++            muse_state_set_progress(muse_hatch_turn_progress(played));
++            /* Past the session's settling (3 s of quiet ends a turn), or
++             * sooner when Muse says it's busy. */
++            int64_t quiet = n_quiet_since ? now - n_quiet_since : 0;
++            if ((quiet > 4500000 || (quiet > 1500000 && muse_hatch_turn_busy())) && !working_shown) {
++                working_shown = true;
++                muse_state_set_progress(0);
++                muse_state_set_caption("MUSE IS STILL WORKING\nTAP MUSE TO STOP");
++            }
++        }
++        if (s_stop_wait) {
 +            s_stop_wait = false;
-+            ESP_LOGI(TAG, "stopped waiting for the reply");
-+            muse_hatch_turn_cancel();
-+            muse_state_set_level(0);
-+            go_idle("MUSE WILL ANSWER IN THE APP");
-+            return false;
++            if (replied && !speaking) {
++                /* Its reply is coming in: a tap now would lose it. */
++            } else {
++                /* Tapped while Muse works: stop waiting here (the reply still
++                 * comes to the chat in the Muse app); while reading: what has
++                 * come stays up, whole (muse_reply). */
++                ESP_LOGI(TAG, "stopped %s", speaking ? "reading the reply" : "waiting for the reply");
++                muse_hatch_turn_cancel();
++                muse_state_set_level(0);
++                go_idle(speaking ? "" : "MUSE WILL ANSWER IN THE APP");
++                return false;
++            }
 +        }
          if (got_event(MUSE_PTT_DOWN)) {
              ESP_LOGI(TAG, "reply interrupted");
              muse_hatch_turn_cancel();
-@@ -525,6 +563,11 @@ static void too_short(void)
+@@ -485,15 +552,18 @@ static bool hatch_reply(bool *delivered)
+             muse_state_set_level(muse_audio_level(buf, n));
+             muse_audio_write(buf, n);
+             played += n;
++            n_quiet_since = 0;
++            working_shown = false;
+         } else if (done) {
+             break;
+         } else if (speaking) {
++            if (!n_quiet_since) n_quiet_since = esp_timer_get_time();
+             /* Between messages: keep the speaker fed so it doesn't replay stale DMA. */
+             muse_state_set_level(0);
+             muse_audio_write(silence, MUSE_AUDIO_CHUNK);
+         }
+         /* The page being said, or before the speech the reply's opening page. */
+-        if ((speaking || replied) && muse_hatch_turn_caption(played, page, sizeof(page))) {
++        if ((speaking || replied) && !working_shown && muse_hatch_turn_caption(played, page, sizeof(page))) {
+             muse_state_set_caption("%s", page);
+         }
+     }
+@@ -525,6 +595,11 @@ static void too_short(void)
  {
      muse_state_set_progress(0);
      muse_state_set_mode(MUSE_MODE_IDLE);
@@ -4440,7 +4685,7 @@ index 3765547..fc97786 100644
      muse_state_set_hint("HOLD LONGER TO TALK");
  }
  
-@@ -1160,6 +1203,27 @@ static void run_call(bool ptt, size_t waking_chunks)
+@@ -1160,6 +1235,27 @@ static void run_call(bool ptt, size_t waking_chunks)
  }
  #endif
  
@@ -4468,7 +4713,7 @@ index 3765547..fc97786 100644
  static void voice_task(void *arg)
  {
      bool pending_down = false;
-@@ -1186,6 +1250,16 @@ static void voice_task(void *arg)
+@@ -1186,6 +1282,16 @@ static void voice_task(void *arg)
                  continue;
              }
  #endif
@@ -4485,7 +4730,7 @@ index 3765547..fc97786 100644
              set_resting(rest);
              /* On battery Wi-Fi rests with the codecs, and between turns dozes
               * between beacons as xiaozhi's idle does; a press wakes it fully. */
-@@ -1217,6 +1291,29 @@ static void voice_task(void *arg)
+@@ -1217,6 +1323,29 @@ static void voice_task(void *arg)
                  muse_audio_loopback_test(muse_settings_volume());
                  pre_reset();
              }
@@ -4603,10 +4848,18 @@ index be9f358..e7c0f0d 100644
 +CONFIG_LV_USE_FLOAT=y
 +CONFIG_LV_USE_GESTURE_RECOGNITION=y
 diff --git a/esp32/main/app.c b/esp32/main/app.c
-index f3f7efb..3c97223 100644
+index f3f7efb..7fbc7dd 100644
 --- a/esp32/main/app.c
 +++ b/esp32/main/app.c
-@@ -94,6 +94,9 @@
+@@ -27,6 +27,7 @@
+ #include "freertos/FreeRTOS.h"
+ #include "freertos/task.h"
+ #include "freertos/semphr.h"
++#include "freertos/queue.h"
+ #include "cJSON.h"
+ 
+ #include "esp_heap_caps.h"
+@@ -94,6 +95,9 @@
  #if CONFIG_MUSE_ENABLED
  #include "muse_glue.h"
  #include "muse_input.h"
@@ -4616,7 +4869,120 @@ index f3f7efb..3c97223 100644
  // Muse joins Wi-Fi from its own settings, before or without pairing.
  #define WIFI_WITHOUT_PAIRING 1
  #else
-@@ -1941,9 +1944,60 @@ static cJSON *bug_report_command(
+@@ -1148,6 +1152,85 @@ static void finish_vm_auth_refresh_task(void) {
+     auth_lock_give();
+ }
+ 
++/*
++ * The jobs that need their stack in internal RAM (they read NVS, and flash
++ * access turns the cache off, when a PSRAM stack can't be touched) run on one
++ * worker made at boot. Made when needed, an 8 KB stack often wasn't there:
++ * once Wi-Fi is up internal RAM's largest block is ~5 KB, the Muse VM lookup
++ * and credential refresh couldn't start, and voice notes waited for retries.
++ */
++typedef struct {
++    void (*fn)(void *arg);
++    void *arg;
++} app_job_t;
++
++static QueueHandle_t s_jobs;
++
++static void jobs_task(void *arg) {
++    (void)arg;
++    app_job_t j;
++    for (;;) {
++        if (xQueueReceive(s_jobs, &j, portMAX_DELAY) == pdTRUE) {
++            j.fn(j.arg);
++            stack_monitor_record(NULL);
++        }
++    }
++}
++
++/* Its stack in RTC fast memory: internal, so flash can be read with it, and
++ * clear of main SRAM, which the audio and panel DMA need (an 8 KB stack taken
++ * from there at boot left I2S without its buffers). That memory is the
++ * PRO CPU's only, so the task stays on core 0. */
++#define JOBS_STACK 7168
++
++static void jobs_start(void) {
++#if CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP
++    s_jobs = xQueueCreate(4, sizeof(app_job_t));
++    if (s_jobs && xTaskCreatePinnedToCoreWithCaps(jobs_task, "app_jobs", JOBS_STACK, NULL, 4, NULL, 0,
++                                                  MALLOC_CAP_RTCRAM) == pdPASS) {
++        ESP_LOGI(TAG, "VM job worker in RTC memory (%u bytes left there)",
++                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_RTCRAM));
++        return;
++    }
++    ESP_LOGW(TAG, "no worker in RTC memory (largest block %u): VM jobs get their own tasks",
++             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_RTCRAM));
++    if (s_jobs) vQueueDelete(s_jobs);
++    s_jobs = NULL;
++#endif
++}
++
++static void job_once(void *arg) {
++    app_job_t j = *(app_job_t *)arg;
++    free(arg);
++    j.fn(j.arg);
++    stack_monitor_record(NULL);
++    vTaskDelete(NULL);
++}
++
++static bool run_job(void (*fn)(void *arg), void *arg) {
++    app_job_t j = { fn, arg };
++    /* Made at the first job, not at boot: booting uses RTC memory for a while
++     * (taking it at boot left internal RAM's low water at 0). */
++    static bool tried;
++    static portMUX_TYPE once = portMUX_INITIALIZER_UNLOCKED;
++    taskENTER_CRITICAL(&once);
++    bool first = !tried;
++    tried = true;
++    taskEXIT_CRITICAL(&once);
++    if (first) jobs_start();
++    if (s_jobs) return xQueueSend(s_jobs, &j, 0) == pdTRUE;
++    app_job_t *p = heap_caps_malloc(sizeof(j), MALLOC_CAP_SPIRAM);
++    if (!p) return false;
++    *p = j;
++    if (xTaskCreate(job_once, "vm_job", JOBS_STACK, p, 4, NULL) != pdPASS) {
++        ESP_LOGW(TAG, "VM job: no stack, largest internal block %u",
++                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
++        free(p);
++        return false;
++    }
++    return true;
++}
++
+ static void vm_auth_refresh_task(void *arg) {
+     (void)arg;
+ 
+@@ -1157,8 +1240,6 @@ static void vm_auth_refresh_task(void *arg) {
+         if (!have_operation_gate) {
+             ESP_LOGI(TAG, "skipping VM credential refresh; another operation is active");
+             finish_vm_auth_refresh_task();
+-            stack_monitor_record(NULL);
+-            vTaskDelete(NULL);
+             return;
+         }
+     }
+@@ -1176,8 +1257,6 @@ static void vm_auth_refresh_task(void *arg) {
+         operation_gate_give();
+     }
+     finish_vm_auth_refresh_task();
+-    stack_monitor_record(NULL);
+-    vTaskDelete(NULL);
+ }
+ 
+ static void schedule_vm_auth_refresh(void) {
+@@ -1197,7 +1276,7 @@ static void schedule_vm_auth_refresh(void) {
+     s_last_vm_auth_refresh_attempt_us = now;
+     auth_lock_give();
+ 
+-    if (xTaskCreate(vm_auth_refresh_task, "vm_auth_rfsh", 8192, NULL, 4, NULL) != pdPASS) {
++    if (!run_job(vm_auth_refresh_task, NULL)) {
+         auth_lock_take();
+         s_vm_auth_refresh_pending = false;
+         auth_lock_give();
+@@ -1941,9 +2020,60 @@ static cJSON *bug_report_command(
  
  #endif  // CONFIG_HOMEHUB_BLE_COMMANDS
  
@@ -4677,24 +5043,24 @@ index f3f7efb..3c97223 100644
  #if CONFIG_HOMEHUB_BLE_COMMANDS
      if (ble_commands_handles(command)) {
          return ble_commands_handle(command, params, request_id, session_generation);
-@@ -2474,6 +2528,7 @@ static void hatch_vm_task(void *arg) {
+@@ -2474,9 +2604,8 @@ static void hatch_vm_task(void *arg) {
          }
          operation_gate_give();
      }
 +    ESP_LOGI(TAG, "muse_vm lookup: ok=%d provisioned=%d", req->ok, config_is_provisioned());
      xTaskNotifyGive(req->waiter);
-     stack_monitor_record(NULL);
-     vTaskDelete(NULL);
-@@ -2486,7 +2541,11 @@ bool app_hatch_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap,
+-    stack_monitor_record(NULL);
+-    vTaskDelete(NULL);
+ }
+ 
+ bool app_hatch_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap,
+@@ -2486,7 +2615,8 @@ bool app_hatch_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap,
          .vm_name = vm_name, .name_cap = name_cap,
          .waiter = xTaskGetCurrentTaskHandle(),
      };
 -    if (xTaskCreate(hatch_vm_task, "muse_vm", 8192, &req, 4, NULL) != pdPASS) {
-+    /* Its high water is about 6.2 KB, and internal RAM's largest block is often
-+     * under 8 KB once Wi-Fi is up: at 8192 this fails and chat can't start. */
-+    if (xTaskCreate(hatch_vm_task, "muse_vm", 7168, &req, 4, NULL) != pdPASS) {
-+        ESP_LOGW(TAG, "muse_vm task: no stack, largest internal block %u",
-+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
++    /* On the boot-time worker (run_job): its high water is about 6.2 KB. */
++    if (!run_job(hatch_vm_task, &req)) {
          return false;
      }
      ulTaskNotifyTake(pdTRUE, portMAX_DELAY);

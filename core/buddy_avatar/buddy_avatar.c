@@ -64,6 +64,7 @@ struct buddy_avatar {
     buddy_av_skin_t skin;
     float bpm, beat, sway;
     float lean_tx, lean_ty, lean_x, lean_y;   /* gravity across the screen, smoothed */
+    float rolled;                             /* rolling round the screen, radians */
     /* rig */
     uint32_t rng;
     float blink, blink_at;
@@ -241,6 +242,16 @@ void buddy_avatar_shake(buddy_avatar_t *a)
     a->shake_at[1] = a->shake_at[2];
     a->shake_at[2] = a->t + 1e-3f;
     if (a->shake_at[0] > 0 && a->t - a->shake_at[0] < 5) a->grumpy = 3.5f;
+}
+
+void buddy_avatar_set_rolled(buddy_avatar_t *a, float angle) { a->rolled = angle; }
+
+/* Against the rim: it squashes, harder the harder it hit. */
+void buddy_avatar_bump(buddy_avatar_t *a, float strength)
+{
+    if (strength > 1) strength = 1;
+    a->squash_v -= 4.0f * strength;
+    if (strength > 0.6f) a->dizzy = 0.8f;
 }
 
 void buddy_avatar_set_lean(buddy_avatar_t *a, float x, float y)
@@ -441,7 +452,7 @@ static void place_frame(buddy_avatar_t *a)
     float stretch = a->squash + (q > 0 ? 0.1f * sinf(q * PI) : 0);
     a->sy = 1 + stretch;
     a->sx = 1 - stretch * 0.75f;
-    a->roll = a->tilt + a->shake + a->spin;
+    a->roll = a->tilt + a->shake + a->spin + a->rolled;
     a->R = R;
     a->cx = size * 0.5f + (a->shake + a->sway + 0.07f * a->lean_x) * R;
     /* The feet stay on the floor as it squashes. */

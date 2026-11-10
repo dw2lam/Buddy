@@ -103,6 +103,10 @@ uint32_t muse_pixel_accent(muse_mode_t mode)
 #define IMU_Y_AXIS 0
 #define IMU_Y_SIGN 1
 
+/* Tilt against the resting tilt, in g across the screen (tilt() keeps it). */
+static float s_gx, s_gy;
+static bool s_shaken;
+
 /* It answers a change of tilt, then settles back level over a few seconds,
  * so however the board is propped or cased, resting reads as upright. */
 static void tilt(float dt)
@@ -117,6 +121,9 @@ static void tilt(float dt)
     buddy_imu_accel(a);
     float x = IMU_X(a), y = IMU_Y(a);
     if (!primed) {
+        /* Its first readings can be empty: rest only on a real one (about 1 g). */
+        float g2 = a[0] * a[0] + a[1] * a[1] + a[2] * a[2];
+        if (g2 < 0.5f || g2 > 2.0f) return;
         base_x = x;
         base_y = y;
     }
@@ -124,6 +131,8 @@ static void tilt(float dt)
     base_x += (x - base_x) * k;
     base_y += (y - base_y) * k;
     float dx = x - base_x, dy = y - base_y;
+    s_gx = dx;
+    s_gy = dy;
     /* A small dead zone keeps a desk's wobble and a resting hand from showing. */
     dx = fabsf(dx) < 0.04f ? 0 : dx - copysignf(0.04f, dx);
     dy = fabsf(dy) < 0.04f ? 0 : dy - copysignf(0.04f, dy);
@@ -131,6 +140,7 @@ static void tilt(float dt)
     uint32_t n = buddy_imu_shakes();
     if (primed && n != shakes) {
         buddy_avatar_shake(s_av);
+        s_shaken = true;
     }
     shakes = n;
     primed = true;
@@ -208,4 +218,62 @@ void muse_pixel_stats(uint32_t *draw_us, uint32_t *step_us)
     *draw_us = s_draw_us;
     *step_us = s_step_us;
     s_draw_us = s_step_us = 0;
+}
+
+/*
+ * Roll: Muse is a ball in a shallow bowl the size of the screen. Tilting the
+ * board rolls it downhill; the bowl brings it back, and as the resting tilt
+ * catches up (tilt(), a few seconds) it comes home to the middle. It knocks
+ * against the screen's rim and turns as it rolls left and right.
+ */
+#define ROLL_G 2200.0f   /* px/s^2 for 1 g of tilt: 0.3 g reaches the rim */
+#define ROLL_K 6.0f      /* the bowl: 1/s^2 */
+#define ROLL_C 1.6f      /* rolling friction: 1/s */
+
+void muse_pixel_roam(bool free, float bx, float by, float rmax, int *ox, int *oy)
+{
+    static float x, y, vx, vy;
+    static int64_t last;
+    int64_t now = esp_timer_get_time();
+    float dt = last ? (float)(now - last) / 1e6f : 0;
+    last = now;
+    if (dt > 0.1f) dt = 0.1f;
+    bool roll = free && s_av && !s_classic && muse_settings_avatar_tilt() == 2 && buddy_imu_ready();
+    float g = roll ? ROLL_G : 0, k = roll ? ROLL_K : 40, c = roll ? ROLL_C : 12;   /* else home, briskly */
+    if (roll && s_shaken) {
+        /* Shaken: knocked about. */
+        uint32_t r = (uint32_t)now * 2654435761u;
+        vx += (float)((int)(r >> 16 & 0x3ff) - 512);
+        vy += (float)((int)(r & 0x3ff) - 512);
+    }
+    s_shaken = false;
+    if (rmax < 0) rmax = 0;
+    float hit = 0;
+    for (float left = dt; left > 0; left -= 0.004f) {
+        float h = left < 0.004f ? left : 0.004f;
+        vx += (g * s_gx - k * x - c * vx) * h;
+        vy += (g * s_gy - k * y - c * vy) * h;
+        x += vx * h;
+        y += vy * h;
+        /* The rim: where its body would leave the screen. */
+        float px = bx + x, py = by + y, d = sqrtf(px * px + py * py);
+        if (d > rmax && d > 0) {
+            float nx = px / d, ny = py / d, vn = vx * nx + vy * ny;
+            x = nx * rmax - bx;
+            y = ny * rmax - by;
+            if (vn > 0) {
+                vx -= 1.45f * vn * nx;   /* back off it, slower */
+                vy -= 1.45f * vn * ny;
+                if (vn > hit) hit = vn;
+            }
+        }
+    }
+    if (!roll && fabsf(x) < 0.5f && fabsf(y) < 0.5f && fabsf(vx) + fabsf(vy) < 5) x = y = vx = vy = 0;
+    if (s_av && !s_classic) {
+        if (hit > 120) buddy_avatar_bump(s_av, hit / 900.0f);
+        /* Rolled sideways by x, its own radius turning it a radian. */
+        buddy_avatar_set_rolled(s_av, x / ((float)s_size * 0.32f));
+    }
+    *ox = (int)lroundf(x);
+    *oy = (int)lroundf(y);
 }

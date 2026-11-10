@@ -58,6 +58,14 @@ bool muse_console_getc(uint8_t *c)
     return true;
 }
 
+size_t muse_console_read(uint8_t *buf, size_t n, int quiet_ms)
+{
+    (void)quiet_ms;
+    size_t got = 0;
+    while (got < n && muse_console_getc(buf + got)) got++;
+    return got;
+}
+
 bool muse_console_write(const void *buf, size_t n)
 {
     fwrite(buf, 1, n, stdout);
@@ -256,7 +264,7 @@ static const char HELP[] =
     "  sim.gps=none|nofix|fix|replay  sim.pos=LAT,LON  sim.acc=M  sim.gspeed=M/S  sim.course=DEG\n"
     "  sim.baud=RATE  sim.replay=FILE  sim.replayspeed=M/S (0: a point a second)  sim.replayrate=PTS/S\n"
     "  sim.replayloop=0|1  sim.replayseek=N\n"
-    "  sim.agent=0|1  sim.reply=TEXT\n"
+    "  sim.agent=0|1  sim.reply=TEXT  sim.replydelay=MS\n"
     "  sim.calibrate=INT_KB,PSRAM_KB  sim.largest=BYTES\n"
     "  sim.power=on (after a power-off)  sim.scale=1|actual|2  sim.panel  sim.winshot=PATH.png\n";
 
@@ -411,6 +419,8 @@ bool sim_command(const char *raw)
         g_sim.gps_replay_loop = on(v);
     } else if (!strcmp(k, "replayseek")) {
         g_sim.gps_replay_pos = atoi(v);
+    } else if (!strcmp(k, "replydelay")) {
+        g_sim.agent_delay_ms = atoi(v);
     } else if (!strcmp(k, "agent")) {
         g_sim.agent_online = on(v);
     } else if (!strcmp(k, "reply")) {

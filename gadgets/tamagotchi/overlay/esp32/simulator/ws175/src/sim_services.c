@@ -522,7 +522,7 @@ static struct {
     int64_t t_end;
     bool text;
     char heard[256], reply[512];
-    bool sent_heard, sent_reply, sent_done;
+    bool sent_heard, sent_ack, sent_reply, sent_done;
     size_t audio_left, audio_total;
     double ph;
 } s_t;
@@ -626,7 +626,12 @@ muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
             s_t.sent_heard = true;
             snprintf(text, cap, "%s", s_t.heard);
             ev = MUSE_HATCH_EV_HEARD;
-        } else if (s_t.sent_heard && !s_t.sent_reply && since > 1800000) {
+        } else if (s_t.sent_heard && !s_t.sent_ack && since > 900000) {
+            s_t.sent_ack = true;
+            text[0] = '\0';
+            ev = MUSE_HATCH_EV_SENT;
+        } else if (s_t.sent_heard && !s_t.sent_reply &&
+                   since > (g_sim.agent_delay_ms > 0 ? g_sim.agent_delay_ms : 1800) * 1000LL) {
             s_t.sent_reply = true;
             snprintf(text, cap, "%s", s_t.reply);
             snprintf(s_last, sizeof(s_last), "%s", s_t.reply);
@@ -661,6 +666,17 @@ size_t muse_hatch_turn_read(int16_t *pcm, size_t frames, int wait_ms)
     pthread_mutex_unlock(&s_hlock);
     if (!n && wait_ms) sim_sleep_us((int64_t)wait_ms * 1000);
     return n;
+}
+
+bool muse_hatch_turn_busy(void) { return false; }
+
+float muse_hatch_turn_progress(size_t played)
+{
+    (void)played;
+    pthread_mutex_lock(&s_hlock);
+    float f = s_t.audio_total ? 1 - (float)s_t.audio_left / (float)s_t.audio_total : 0;
+    pthread_mutex_unlock(&s_hlock);
+    return f;
 }
 
 bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
