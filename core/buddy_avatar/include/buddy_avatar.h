@@ -60,6 +60,9 @@ void buddy_avatar_bump(buddy_avatar_t *a, float strength);
 /* Calm (being edited): no hops, shakes, knocks or pokes; it still breathes,
  * blinks, looks about and dances. */
 void buddy_avatar_set_calm(buddy_avatar_t *a, bool calm);
+/* Moves the colour and fur tables (~8.6 KB, read every pixel) to memory from
+ * fast_alloc; the old ones are given to release. False if it couldn't. */
+bool buddy_avatar_move_tables(buddy_avatar_t *a, void *(*fast_alloc)(unsigned bytes), void (*release)(void *p));
 
 void buddy_avatar_step(buddy_avatar_t *a, float dt);
 

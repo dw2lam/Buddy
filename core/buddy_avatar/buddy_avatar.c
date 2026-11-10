@@ -258,6 +258,31 @@ void buddy_avatar_set_calm(buddy_avatar_t *a, bool calm)
     }
 }
 
+bool buddy_avatar_move_tables(buddy_avatar_t *a, void *(*fast_alloc)(unsigned bytes), void (*release)(void *p))
+{
+    uint16_t *lut = fast_alloc(LUT_N * sizeof(uint16_t));
+    uint8_t (*fur)[FUR] = fast_alloc(FUR * FUR);
+    if (!lut || !fur) {
+        if (release) {
+            release(lut);
+            release(fur);
+        }
+        return false;
+    }
+    memcpy(lut, a->lut_base, LUT_N * sizeof(uint16_t));
+    memcpy(fur, a->fur, FUR * FUR);
+    uint16_t *old_lut = a->lut_base;
+    uint8_t (*old_fur)[FUR] = a->fur;
+    a->lut_base = lut;
+    a->lut = lut + LUT_PAD;
+    a->fur = fur;
+    if (release) {
+        release(old_lut);
+        release(old_fur);
+    }
+    return true;
+}
+
 void buddy_avatar_bump(buddy_avatar_t *a, float strength)
 {
     if (a->calm) return;
@@ -559,6 +584,20 @@ static void place_frame(buddy_avatar_t *a)
 
 /* ---------- drawing ---------- */
 
+/* The highlight's falloff, s^3 for s = SPEC_N steps of 0..1, in 1/2^24 of the
+ * light (times the skin's strength at use): the pixel loop's float work was a
+ * third of the drawing. */
+#define SPEC_N 256
+static int32_t s_spec3[SPEC_N + 2];   /* one over: rounding can just reach it */
+static void spec_table(void)
+{
+    if (s_spec3[SPEC_N]) return;
+    for (int i = 0; i <= SPEC_N + 1; i++) {
+        float t = (float)(i > SPEC_N ? SPEC_N : i) / SPEC_N;
+        s_spec3[i] = (int32_t)lroundf(t * t * t * 16777216.0f);
+    }
+}
+
 static const uint8_t BAYER[4][4] = { { 0, 4, 1, 5 }, { 6, 2, 7, 3 }, { 1, 5, 0, 4 }, { 7, 3, 6, 2 } };
 
 /* c * cov/256 per channel: the background is black, so that's the blend. */
@@ -604,14 +643,22 @@ static void shade_span(const buddy_avatar_t *a, uint16_t *row, int rx0, int x_fr
     float hw2 = hr * hr - hy * hy;
     int hx0 = 1 << 30, hx1 = -1;
     float h_inv = 1 / (hr * hr);
-    float spec = a->skin == BUDDY_SKIN_FUZZY ? 0.2f : 0.34f;
+    /* The skin's strength, in 1/256: the highlight adds s^3 * spec. */
+    int32_t spec_k = a->skin == BUDDY_SKIN_FUZZY ? 51 : 87;
     if (hw2 > 0) {
         float hw = sqrtf(hw2);
         hx0 = (int)(a->hi_x - hw);
         hx1 = (int)(a->hi_x + hw);
     }
+    /* s = 1 - (dx^2 + hy^2) / hr^2 across the row, by forward differences in
+     * 1/2^24 as L is (it's quadratic in x): Q at x, dQ to the next pixel. */
+    float dx0 = (float)x_from + 0.5f - a->hi_x;
+    int32_t Q = (int32_t)lroundf((1 - (dx0 * dx0 + hy * hy) * h_inv) * ONE);
+    int32_t dQ = (int32_t)lroundf(-(2 * dx0 + 1) * h_inv * ONE), ddQ = (int32_t)lroundf(-2 * h_inv * ONE);
 
     int left = xs[k], right = xs[k + 1], wl = ws[k] > 8 ? ws[k] : 8, wr = ws[k + 1] > 8 ? ws[k + 1] : 8;
+    /* 128/wl and 128/wr in 1/2^16, for the edges' coverage without a divide. */
+    int32_t inv_wl = (128 << 16) / wl, inv_wr = (128 << 16) / wr;
     const uint8_t *by = BAYER[y & 3];
     bool fuzzy = a->skin == BUDDY_SKIN_FUZZY;
     int fur_y = (y - (int)a->cy) & (FUR - 1), fur_x = (int)a->cx;
@@ -629,45 +676,57 @@ static void shade_span(const buddy_avatar_t *a, uint16_t *row, int rx0, int x_fr
         int64_t k = rx0 - x;
         L += (int32_t)(k * d1 + k * (k - 1) / 2 * d2);
         d1 += (int32_t)(k * d2);
+        Q += (int32_t)(k * dQ + k * (k - 1) / 2 * ddQ);
+        dQ += (int32_t)(k * ddQ);
         x = rx0;
     }
     while (x <= x_to) {
         int in_core = x >= core0 && x <= core1;
         int in_spec = x >= hx0 && x <= hx1;
-        if (in_core && !in_spec) {
-            /* The tight run: to the core's end, or to the highlight. */
+        if (in_core) {
+            /* The tight run: to the core's end, or to where the highlight
+             * starts or stops. */
             int end = core1 < x_to ? core1 : x_to;
-            if (hx0 > x && hx0 - 1 < end) end = hx0 - 1;
-            for (; x <= end; x++) {
-                int i = ((L + ((int32_t)fr[(x - fur_x) & (FUR - 1)] - 128) * fur_k) >> 16) + by[x & 3] - 4;
-                L += d1;
-                d1 += d2;
-                out[x] = lut[i];
+            if (!in_spec && hx0 > x && hx0 - 1 < end) end = hx0 - 1;
+            if (in_spec && hx1 < end) end = hx1;
+            if (!in_spec) {
+                for (; x <= end; x++) {
+                    int i = ((L + ((int32_t)fr[(x - fur_x) & (FUR - 1)] - 128) * fur_k) >> 16) + by[x & 3] - 4;
+                    L += d1;
+                    d1 += d2;
+                    Q += dQ;
+                    dQ += ddQ;
+                    out[x] = lut[i];
+                }
+            } else {
+                for (; x <= end; x++) {
+                    int32_t l = L + ((int32_t)fr[(x - fur_x) & (FUR - 1)] - 128) * fur_k;
+                    if (Q > 0) l += s_spec3[Q >> 16] * spec_k >> 8;
+                    L += d1;
+                    d1 += d2;
+                    Q += dQ;
+                    dQ += ddQ;
+                    out[x] = lut[(l >> 16) + by[x & 3] - 4];
+                }
             }
             continue;
         }
         int32_t l = L;
         L += d1;
         d1 += d2;
-        if (in_spec) {
-            float dx = (float)x + 0.5f - a->hi_x;
-            float s = 1 - (dx * dx + hy * hy) * h_inv;
-            if (s > 0) l += (int32_t)(s * s * s * spec * ONE);
-        }
+        if (in_spec && Q > 0) l += s_spec3[Q >> 16] * spec_k >> 8;
+        Q += dQ;
+        dQ += ddQ;
         l += ((int32_t)fr[(x - fur_x) & (FUR - 1)] - 128) * fur_k;
-        if (in_core) {
-            out[x] = lut[(l >> 16) + by[x & 3] - 4];
-            x++;
-            continue;
-        }
         /* A back light along the edge keeps the outline on black. */
         int de = px_edge(x, left, right);
         if (de < rim) l += (rim - de) * rim_k;
         uint16_t c = lut[(l >> 16) + by[x & 3] - 4];
         /* Coverage at the two edges, in 1/16 px against ramps in 1/8 px. */
         int px16 = x * 16 + 8;
-        int cl = ((px16 - left) * 128) / wl + 128;
-        int cr = ((right - px16) * 128) / wr + 128;
+        int dl = px16 - left, dr = right - px16;   /* past a ramp's width it's 0 or full */
+        int cl = dl >= wl ? 256 : dl <= -wl ? 0 : (int)((dl * inv_wl) >> 16) + 128;
+        int cr = dr >= wr ? 256 : dr <= -wr ? 0 : (int)((dr * inv_wr) >> 16) + 128;
         int cov = cl < cr ? cl : cr;
         if (cov < 256) {
             if (cov > 0) {
@@ -817,6 +876,7 @@ buddy_avatar_t *buddy_avatar_create(int size, void *(*alloc)(unsigned bytes), vo
     a->rng = 0x9e3779b9u;
     a->blink_at = 2;
     a->idle_hop_at = 7;
+    spec_table();
     build_fur(a);
     buddy_avatar_set_type(a, 0);
     place_frame(a);

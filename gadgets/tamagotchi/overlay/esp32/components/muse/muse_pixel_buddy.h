@@ -32,6 +32,8 @@ void muse_pixel_roam(bool free, float bx, float by, float rmax, int *ox, int *oy
 void muse_pixel_roll_test(int secs);
 /* Being edited: it holds still (no hops, shakes, knocks), dancing aside. */
 void muse_pixel_set_calm(bool calm);
+/* The colour and fur tables into internal RAM (~8.6 KB): faster drawing. */
+bool muse_pixel_fast_tables(void);
 /* The music player's beat, so the avatar dances along. bpm 0: it stopped. */
 void muse_pixel_music(float bpm, float level);
 /* Microseconds drawing and stepping since the last call, for measuring. */

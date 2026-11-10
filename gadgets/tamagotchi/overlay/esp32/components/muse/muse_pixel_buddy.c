@@ -22,6 +22,7 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include <math.h>
+#include <string.h>
 #include "muse_mem.h"
 #include "muse_pixel_buddy.h"
 #include "muse_ui.h"
@@ -200,6 +201,7 @@ void muse_pixel_set_size(int px)
 }
 
 static volatile uint32_t s_draw_us;
+volatile bool muse_pixel_bench_nodraw;   /* bench: fill, not draw (timing the rest) */
 
 void muse_pixel_scale(uint16_t *dst, int stride_px, int x0, int x1, int y0, int y1)
 {
@@ -207,7 +209,11 @@ void muse_pixel_scale(uint16_t *dst, int stride_px, int x0, int x1, int y0, int 
         classic_pixel_scale(dst, stride_px, x0, x1, y0, y1);
     } else {
         int64_t t0 = esp_timer_get_time();
-        buddy_avatar_draw(s_av, dst, stride_px, x0, x1, y0, y1);
+        if (muse_pixel_bench_nodraw) {
+            for (int y = y0; y <= y1; y++) memset(dst + (y - y0) * stride_px, 0x18, (size_t)(x1 - x0 + 1) * 2);
+        } else {
+            buddy_avatar_draw(s_av, dst, stride_px, x0, x1, y0, y1);
+        }
         s_draw_us += (uint32_t)(esp_timer_get_time() - t0);
     }
 }
@@ -293,4 +299,11 @@ void muse_pixel_set_calm(bool calm)
 {
     if (!s_av) muse_pixel_apply();
     if (s_av) buddy_avatar_set_calm(s_av, calm);
+}
+
+static void *fast_mem(unsigned n) { return heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); }
+
+bool muse_pixel_fast_tables(void)
+{
+    return s_av && buddy_avatar_move_tables(s_av, fast_mem, heap_caps_free);
 }

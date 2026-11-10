@@ -868,7 +868,7 @@ index a042333..7a80925 100644
  bool muse_console_write(const void *buf, size_t n);
  /* A USB host is reading the port. A UART bridge can't tell: false. */
 diff --git a/esp32/components/muse/muse_input.c b/esp32/components/muse/muse_input.c
-index 7c579bb..eddf508 100644
+index 7c579bb..b12215e 100644
 --- a/esp32/components/muse/muse_input.c
 +++ b/esp32/components/muse/muse_input.c
 @@ -15,15 +15,29 @@
@@ -999,7 +999,7 @@ index 7c579bb..eddf508 100644
  static bool console_command(char *line, bool whole)
  {
      if (whole && s_console_hook && s_console_hook(line)) {
-@@ -880,6 +943,435 @@ static bool console_command(char *line, bool whole)
+@@ -880,6 +943,454 @@ static bool console_command(char *line, bool whole)
          return true;
      }
  #endif
@@ -1312,6 +1312,25 @@ index 7c579bb..eddf508 100644
 +        fflush(stdout);
 +        return true;
 +    }
++    if (!strncmp(line, "avnodraw=", 9)) {
++        extern volatile bool muse_pixel_bench_nodraw;
++        muse_pixel_bench_nodraw = line[9] == '1';
++        return true;
++    }
++    if (!strcmp(line, "avfast")) {
++        extern bool muse_pixel_fast_tables(void);
++        muse_board->display_lock(-1);
++        bool ok = muse_pixel_fast_tables();
++        muse_board->display_unlock();
++        printf("@avfast %d\n", ok);
++        fflush(stdout);
++        return true;
++    }
++    if (!strncmp(line, "te.pause=", 9)) {
++        extern void muse_lcd_bands_te_pause(bool paused);
++        muse_lcd_bands_te_pause(line[9] == '1');
++        return true;
++    }
 +    if (!strncmp(line, "avtilt=", 7)) {
 +        /* Bench: the avatar's Tilting (0 still, 1 centred, 2 rolls). */
 +        muse_settings_set_avatar_tilt(atoi(line + 7));
@@ -1435,7 +1454,7 @@ index 7c579bb..eddf508 100644
      if (!strcmp(line, "status")) {
          size_t cap = 1024;   /* long SSID, host and VM names escaped: past 512 */
          char *json = heap_caps_malloc(cap, MUSE_BIG_CAPS);
-@@ -922,6 +1414,14 @@ static bool console_command(char *line, bool whole)
+@@ -922,6 +1433,14 @@ static bool console_command(char *line, bool whole)
          muse_ui_bench_demo(!strcmp(line, "ui.demo=1"));
          return true;
      }
