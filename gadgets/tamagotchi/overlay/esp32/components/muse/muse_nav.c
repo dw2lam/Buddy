@@ -11,6 +11,14 @@
  * few hundred 4 KB reads), in a 740 KB arena that's freed as soon as the
  * route is copied out. It starts here: GPS, else a Wi-Fi fix sure to 2 km,
  * else the weather's place (the card says it's approximate).
+ *
+ * Go starts turn by turn: the map follows here, a banner at the top shows the
+ * next turn (its arrow, how far, onto where) and a bar at the bottom the time
+ * and distance left and when you'll be there. Where you are is matched to the
+ * route twice a second (GPS; without it a Wi-Fi fix every 20 s or so, which
+ * is only good enough for walking): the turns tick off as they're passed, a
+ * few fixes in a row well off the route find a new one from where you are,
+ * and near the end it says you've arrived.
  */
 #include "muse_nav.h"
 
@@ -24,11 +32,14 @@
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
+#include "muse_clock.h"
+#include "muse_locate.h"
 #include "muse_qwerty.h"
 #include "muse_settings_ui.h"
 #include "buddy_ui.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -50,6 +61,8 @@ static buddy_route_step_t *s_stepv;
 static volatile int s_npts, s_nsteps;
 static volatile uint32_t s_dist, s_time;
 static volatile int s_state;   /* 0 none, 1 working, 2 done, 3 failed */
+static volatile int s_route_gen;   /* +1 for each route found */
+static int s_cum_gen = -1;         /* the route s_cum was measured on */
 static char s_err[48];
 static double s_dlat, s_dlon;   /* the pin */
 static bool s_has_pin, s_night, s_approx;
@@ -58,6 +71,17 @@ static TaskHandle_t s_task;
 static muse_nav_origin_fn s_origin;
 static int s_z, s_w, s_h;
 static double s_cx, s_cy;
+
+/* Turn by turn (Go). */
+static muse_nav_follow_fn s_follow;
+static lv_obj_t *s_go, *s_banner, *s_b_icon, *s_b_body, *s_b_head, *s_b_dot, *s_b_dist, *s_b_text, *s_bar, *s_bar_main,
+    *s_bar_sub;
+static lv_point_precise_t s_body_pts[8], s_head_pts[3];
+static float *s_cum;            /* metres along the route to each point */
+static bool s_going, s_rerouting, s_arrived;
+static int s_gi;                /* the route segment last matched */
+static int s_off, s_shown_step = -2;
+static int64_t s_guide_at, s_reroute_at;
 
 static const char *const PACK_SUFFIX[3] = { "-car.rpk", "-foot.rpk", "-bike.rpk" };
 
@@ -137,6 +161,7 @@ static void route_task(void *arg)
         s_time = res.time_s;
         ESP_LOGI(TAG, "route: %.1f km, %u min, %u steps, %u block reads", res.dist_m / 1000.0,
                  (unsigned)(res.time_s / 60), (unsigned)res.nsteps, (unsigned)res.stats.block_reads);
+        s_route_gen++;
         s_state = 2;
     }
     s_task = NULL;
@@ -198,6 +223,7 @@ static void clear_route(void)
     lv_obj_add_flag(s_card, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(s_pin, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(s_line, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_go, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void on_clear(lv_event_t *e)
@@ -279,9 +305,7 @@ static void on_show_steps(lv_event_t *e)
     }
     lv_obj_t *done = lv_button_create(s_steps);
     lv_obj_remove_style_all(done);
-    lv_obj_add_flag(done, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_FLOATING);
-    lv_obj_set_size(done, 136, 44);
-    lv_obj_align(done, LV_ALIGN_BOTTOM_MID, 0, -36);
+    lv_obj_set_size(done, 136, 44);   /* the list's last row: never over a turn */
     lv_obj_set_style_radius(done, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(done, lv_color_hex(0x0a84ff), 0);
     lv_obj_set_style_bg_opa(done, LV_OPA_COVER, 0);
@@ -517,9 +541,7 @@ static void on_find(lv_event_t *e)
     lv_obj_set_style_pad_row(s_list, 8, 0);
     lv_obj_t *x = lv_button_create(s_sheet);
     lv_obj_remove_style_all(x);
-    lv_obj_add_flag(x, LV_OBJ_FLAG_FLOATING);
-    lv_obj_set_size(x, 136, 44);
-    lv_obj_align(x, LV_ALIGN_BOTTOM_MID, 0, -36);
+    lv_obj_set_size(x, 136, 44);   /* the list's last row: never over a result */
     lv_obj_set_style_radius(x, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(x, lv_color_hex(0x2c2c2e), 0);
     lv_obj_set_style_bg_opa(x, LV_OPA_COVER, 0);
@@ -554,7 +576,7 @@ void muse_nav_search(void)
     lv_textarea_set_max_length(s_sheet_ta, 80);
     lv_textarea_set_placeholder_text(s_sheet_ta, "Search Maps");
     lv_obj_set_size(s_sheet_ta, 340, 48);
-    lv_obj_align(s_sheet_ta, LV_ALIGN_TOP_MID, 0, 72);
+    lv_obj_align(s_sheet_ta, LV_ALIGN_TOP_MID, 0, 56);
     lv_obj_set_style_text_font(s_sheet_ta, bui_font(BUI_BODY), 0);
     lv_obj_set_style_text_color(s_sheet_ta, lv_color_white(), 0);
     lv_obj_set_style_text_color(s_sheet_ta, lv_color_hex(0x8e8e93), LV_PART_TEXTAREA_PLACEHOLDER);
@@ -563,14 +585,349 @@ void muse_nav_search(void)
     lv_obj_set_style_border_width(s_sheet_ta, 0, 0);
     lv_obj_set_style_radius(s_sheet_ta, 24, 0);
     lv_obj_set_style_pad_hor(s_sheet_ta, 18, 0);
-    lv_obj_set_style_pad_ver(s_sheet_ta, 12, 0);
+    /* Padding to the font's own line, so the line has exactly its room: a
+     * taller line scrolled up and down as the cursor moved (the field jumped). */
+    lv_obj_set_style_pad_ver(s_sheet_ta, (48 - lv_font_get_line_height(bui_font(BUI_BODY))) / 2, 0);
+    lv_obj_set_style_text_font(s_sheet_ta, bui_font(BUI_BODY), LV_PART_TEXTAREA_PLACEHOLDER);
+    lv_obj_set_scroll_dir(s_sheet_ta, LV_DIR_HOR);
+    lv_obj_set_scrollbar_mode(s_sheet_ta, LV_SCROLLBAR_MODE_OFF);
     lv_obj_add_state(s_sheet_ta, LV_STATE_FOCUSED);
     lv_obj_t *kb = muse_qwerty_create(s_sheet, s_sheet_ta);
-    lv_obj_align(kb, LV_ALIGN_TOP_MID, 0, 128);
+    lv_obj_align(kb, LV_ALIGN_TOP_MID, 0, 108);   /* suggestions, then the keys, clear of Send */
     lv_obj_add_event_cb(kb, on_find, LV_EVENT_READY, NULL);
     muse_qwerty_reset(kb, false);
     muse_qwerty_set_done_text("Search");
 }
+
+/* ---- turn by turn ---- */
+
+/* Metres per 1e-5 degree, east and north, at this latitude. */
+static float kx_at(int32_t lat) { return 1.11320f * cosf((float)lat * 1e-5f * (float)M_PI / 180.0f); }
+#define KY 1.10574f
+
+static void build_cum(void)
+{
+    if (!s_cum || s_npts < 1) return;
+    float kx = kx_at(s_pts[0].lat);
+    s_cum[0] = 0;
+    for (int i = 1; i < s_npts; i++) {
+        float dx = (float)(s_pts[i].lon - s_pts[i - 1].lon) * kx, dy = (float)(s_pts[i].lat - s_pts[i - 1].lat) * KY;
+        s_cum[i] = s_cum[i - 1] + sqrtf(dx * dx + dy * dy);
+    }
+}
+
+/* Here on the route: how far off it (m), and how far along (*along, m). It
+ * looks just behind and well ahead of the last match, so a road that comes
+ * back past itself isn't taken for the earlier stretch; all of it when that
+ * finds nothing near. */
+static float match(int32_t la, int32_t lo, float *along)
+{
+    if (s_npts < 2) return 1e9f;
+    float kx = kx_at(la), best2 = 1e18f, bt = 0;
+    int bi = s_gi;
+    for (int pass = 0; pass < 2 && best2 > 150.0f * 150.0f; pass++) {
+        int a = pass ? 0 : LV_MAX(0, s_gi - 3), b = pass ? s_npts - 1 : LV_MIN(s_npts - 1, s_gi + 600);
+        for (int i = a; i < b; i++) {
+            float ax = (float)(s_pts[i].lon - lo) * kx, ay = (float)(s_pts[i].lat - la) * KY;
+            float dx = (float)(s_pts[i + 1].lon - s_pts[i].lon) * kx, dy = (float)(s_pts[i + 1].lat - s_pts[i].lat) * KY;
+            float l2 = dx * dx + dy * dy, t = l2 > 0 ? -(ax * dx + ay * dy) / l2 : 0;
+            t = t < 0 ? 0 : t > 1 ? 1 : t;
+            float px = ax + t * dx, py = ay + t * dy, d2 = px * px + py * py;
+            if (d2 < best2) {
+                best2 = d2;
+                bi = i;
+                bt = t;
+            }
+        }
+    }
+    s_gi = bi;
+    *along = s_cum[bi] + bt * (s_cum[bi + 1] - s_cum[bi]);
+    return sqrtf(best2);
+}
+
+static void line_style(lv_obj_t *l)
+{
+    lv_obj_set_style_line_width(l, 7, 0);
+    lv_obj_set_style_line_rounded(l, true, 0);
+    lv_obj_set_style_line_color(l, lv_color_white(), 0);
+    lv_obj_remove_flag(l, LV_OBJ_FLAG_CLICKABLE);
+}
+
+/* The turn's arrow, drawn: a stem, bent the way the road goes, and a head. */
+static void set_icon(const buddy_route_step_t *st)
+{
+    bool arrive = st->turn == BUDDY_ROUTE_ARRIVE;
+    lv_obj_set_flag(s_b_body, LV_OBJ_FLAG_HIDDEN, arrive);
+    lv_obj_set_flag(s_b_head, LV_OBJ_FLAG_HIDDEN, arrive);
+    lv_obj_set_flag(s_b_dot, LV_OBJ_FLAG_HIDDEN, !arrive);
+    if (arrive) return;
+    float a = 0;
+    switch (st->turn) {
+    case BUDDY_ROUTE_SLIGHT_LEFT: a = -45; break;
+    case BUDDY_ROUTE_LEFT: a = -90; break;
+    case BUDDY_ROUTE_SHARP_LEFT: a = -135; break;
+    case BUDDY_ROUTE_SLIGHT_RIGHT: a = 45; break;
+    case BUDDY_ROUTE_RIGHT: a = 90; break;
+    case BUDDY_ROUTE_SHARP_RIGHT: a = 135; break;
+    case BUDDY_ROUTE_ROUNDABOUT: a = LV_CLAMP(-135, st->angle, 135); break;
+    default: break;
+    }
+    int n;
+    float tx, ty, dx, dy;   /* the tip, and the way it points */
+    if (st->turn == BUDDY_ROUTE_UTURN) {
+        static const lv_point_precise_t U[] = { { 38, 54 }, { 38, 24 }, { 36, 15 }, { 28, 10 }, { 20, 15 }, { 18, 24 }, { 18, 42 } };
+        n = 7;
+        memcpy(s_body_pts, U, sizeof(U));
+        tx = 18, ty = 42, dx = 0, dy = 1;
+    } else if (a == 0) {
+        n = 2;
+        s_body_pts[0] = (lv_point_precise_t){ 28, 54 };
+        s_body_pts[1] = (lv_point_precise_t){ 28, 8 };
+        tx = 28, ty = 8, dx = 0, dy = -1;
+    } else {
+        float r = a * (float)M_PI / 180.0f, ey = fabsf(a) > 90 ? 22 : 30;
+        dx = sinf(r);
+        dy = -cosf(r);
+        tx = 28 + 22 * dx;
+        ty = ey + 22 * dy;
+        n = 3;
+        s_body_pts[0] = (lv_point_precise_t){ 28, 54 };
+        s_body_pts[1] = (lv_point_precise_t){ 28, ey };
+        s_body_pts[2] = (lv_point_precise_t){ tx, ty };
+    }
+    for (int k = 0; k < 2; k++) {
+        float c = cosf(0.7f), sn = k ? -sinf(0.7f) : sinf(0.7f);
+        float hx = dx * c - dy * sn, hy = dx * sn + dy * c;
+        s_head_pts[k * 2] = (lv_point_precise_t){ tx - 14 * hx, ty - 14 * hy };
+    }
+    s_head_pts[1] = (lv_point_precise_t){ tx, ty };
+    lv_line_set_points(s_b_body, s_body_pts, (uint32_t)n);
+    lv_line_set_points(s_b_head, s_head_pts, 3);
+}
+
+static void fmt_dist(char *b, size_t n, float m)
+{
+    if (m >= 1000) snprintf(b, n, "%.1f km", m / 1000.0f);
+    else if (m >= 100) snprintf(b, n, "%d m", (int)(m + 25) / 50 * 50);
+    else snprintf(b, n, "%d m", (int)(m + 5) / 10 * 10);
+}
+
+static void fmt_time(char *b, size_t n, uint32_t s)
+{
+    if (s >= 3600) snprintf(b, n, "%u h %u min", (unsigned)(s / 3600), (unsigned)(s % 3600 / 60));
+    else snprintf(b, n, "%u min", (unsigned)LV_MAX(1, (s + 59) / 60));
+}
+
+static void banner_text(const char *big, const char *small)
+{
+    lv_label_set_text(s_b_dist, big);
+    lv_label_set_text(s_b_text, small);
+}
+
+static void on_end(lv_event_t *e);
+
+static void build_guide(void)
+{
+    s_banner = lv_obj_create(s_page);
+    lv_obj_remove_style_all(s_banner);
+    lv_obj_add_flag(s_banner, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(s_banner, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_banner, LV_OBJ_FLAG_CLICKABLE);   /* not a drag of the map under it */
+    lv_obj_set_size(s_banner, 296, 112);
+    lv_obj_align(s_banner, LV_ALIGN_TOP_MID, 0, 36);
+    lv_obj_set_style_radius(s_banner, 32, 0);
+    lv_obj_set_style_bg_color(s_banner, lv_color_hex(0x1c1c1e), 0);
+    lv_obj_set_style_bg_opa(s_banner, LV_OPA_COVER, 0);
+    lv_obj_set_style_shadow_width(s_banner, 18, 0);
+    lv_obj_set_style_shadow_opa(s_banner, LV_OPA_40, 0);
+    s_b_icon = lv_obj_create(s_banner);
+    lv_obj_remove_style_all(s_b_icon);
+    lv_obj_remove_flag(s_b_icon, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(s_b_icon, 56, 62);
+    lv_obj_align(s_b_icon, LV_ALIGN_LEFT_MID, 26, 0);
+    s_b_body = lv_line_create(s_b_icon);
+    line_style(s_b_body);
+    s_b_head = lv_line_create(s_b_icon);
+    line_style(s_b_head);
+    s_b_dot = lv_obj_create(s_b_icon);
+    lv_obj_remove_style_all(s_b_dot);
+    lv_obj_set_size(s_b_dot, 30, 30);
+    lv_obj_center(s_b_dot);
+    lv_obj_set_style_radius(s_b_dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(s_b_dot, lv_color_hex(0xff3b30), 0);
+    lv_obj_set_style_bg_opa(s_b_dot, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(s_b_dot, lv_color_white(), 0);
+    lv_obj_set_style_border_width(s_b_dot, 4, 0);
+    lv_obj_add_flag(s_b_dot, LV_OBJ_FLAG_HIDDEN);
+    s_b_dist = bui_text(s_banner, BUI_TITLE, 0xffffff, "");
+    lv_obj_set_pos(s_b_dist, 96, 14);
+    s_b_text = bui_text(s_banner, BUI_SUBHEADLINE, 0xc7c7cc, "");
+    lv_obj_set_pos(s_b_text, 96, 56);
+    lv_obj_set_size(s_b_text, 178, 44);
+    lv_label_set_long_mode(s_b_text, LV_LABEL_LONG_MODE_DOTS);
+
+    s_bar = lv_obj_create(s_page);
+    lv_obj_remove_style_all(s_bar);
+    lv_obj_add_flag(s_bar, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(s_bar, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(s_bar, 290, 76);
+    lv_obj_align(s_bar, LV_ALIGN_BOTTOM_MID, 0, -28);
+    lv_obj_set_style_radius(s_bar, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(s_bar, lv_color_hex(card_bg()), 0);
+    lv_obj_set_style_bg_opa(s_bar, LV_OPA_COVER, 0);
+    lv_obj_set_style_shadow_width(s_bar, 16, 0);
+    lv_obj_set_style_shadow_opa(s_bar, LV_OPA_30, 0);
+    s_bar_main = bui_text(s_bar, BUI_HEADLINE, fg(), "");
+    lv_obj_set_pos(s_bar_main, 32, 12);
+    s_bar_sub = bui_text(s_bar, BUI_FOOTNOTE, 0x8e8e93, "");
+    lv_obj_set_pos(s_bar_sub, 32, 40);
+    lv_obj_t *end = lv_button_create(s_bar);
+    lv_obj_remove_style_all(end);
+    lv_obj_set_size(end, 72, 44);
+    lv_obj_align(end, LV_ALIGN_RIGHT_MID, -16, 0);
+    lv_obj_set_style_radius(end, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(end, lv_color_hex(0xff3b30), 0);
+    lv_obj_set_style_bg_opa(end, LV_OPA_COVER, 0);
+    lv_obj_set_style_opa(end, LV_OPA_70, LV_STATE_PRESSED);
+    lv_obj_set_ext_click_area(end, 6);
+    lv_obj_add_event_cb(end, on_end, LV_EVENT_CLICKED, NULL);
+    lv_obj_center(bui_text(end, BUI_HEADLINE, 0xffffff, "End"));
+}
+
+static void show_go(void)
+{
+    if (!s_go) return;
+    bool on = s_state == 2 && s_has_pin && !s_going && !lv_obj_has_flag(s_card, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_flag(s_go, LV_OBJ_FLAG_HIDDEN, !on);
+    if (on) lv_obj_move_foreground(s_go);
+}
+
+static void on_go(lv_event_t *e)
+{
+    (void)e;
+    if (s_state != 2 || s_npts < 2) return;
+    s_going = true;
+    s_arrived = s_rerouting = false;
+    s_gi = 0;
+    s_off = 0;
+    s_shown_step = -2;
+    s_guide_at = 0;
+    lv_obj_add_flag(s_card, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_go, LV_OBJ_FLAG_HIDDEN);
+    if (s_steps) close_steps(NULL);
+    banner_text("", "Finding you...");
+    set_icon(&s_stepv[LV_MIN(1, s_nsteps - 1)]);
+    lv_obj_remove_flag(s_banner, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(s_bar, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_banner);
+    lv_obj_move_foreground(s_bar);
+    if (s_follow) s_follow(s_mode == 0 ? 15 : 16);
+    ESP_LOGI(TAG, "go: %d steps, %.1f km", s_nsteps, s_cum ? s_cum[s_npts - 1] / 1000.0 : 0.0);
+}
+
+static void end_go(void)
+{
+    s_going = s_rerouting = s_arrived = false;
+    if (!s_banner) return;
+    lv_obj_add_flag(s_banner, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_bar, LV_OBJ_FLAG_HIDDEN);
+    if (s_has_pin) {
+        lv_obj_remove_flag(s_card, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(s_card);
+    }
+    s_shown_state = -1;   /* the card's text again */
+    show_go();
+}
+
+static void on_end(lv_event_t *e)
+{
+    (void)e;
+    end_go();
+}
+
+/* Twice a second while going: where you are, against the route. */
+static void guide(void)
+{
+    int64_t now = esp_timer_get_time();
+    if (now - s_guide_at < 500000) return;
+    s_guide_at = now;
+    muse_locate_request_within(20);   /* without GPS, the Wi-Fi fix kept fresh */
+    if (s_rerouting) {
+        if (s_state == 3 && now - s_reroute_at > 10000000) {   /* couldn't: again in a while */
+            s_reroute_at = now;
+            start_route(s_mode);
+        }
+        return;
+    }
+    if (s_state != 2 || s_npts < 2 || !s_cum) return;
+    double lat, lon;
+    bool precise = false;
+    if (!s_origin || !s_origin(&lat, &lon, &precise) || !precise) {
+        if (s_shown_step == -2) banner_text("", "Finding you...");
+        return;
+    }
+    char big[32], small[96];
+    float along = 0, off = match((int32_t)lround(lat * 1e5), (int32_t)lround(lon * 1e5), &along);
+    float total = s_cum[s_npts - 1], left = LV_MAX(0.0f, total - along);
+    if (s_arrived) return;
+    if (left < 30 && off < 60) {
+        s_arrived = true;
+        set_icon(&s_stepv[s_nsteps - 1]);
+        banner_text("Arrived", "You're there");
+        lv_label_set_text(s_bar_main, "Arrived");
+        lv_label_set_text(s_bar_sub, "");
+        ESP_LOGI(TAG, "arrived");
+        return;
+    }
+    /* Well off the route a few fixes running: a new one, from here. */
+    if (off > (s_mode == 0 ? 60 : 35)) {
+        if (++s_off >= 3 && !s_task) {
+            ESP_LOGI(TAG, "off the route by %.0f m: rerouting", (double)off);
+            s_rerouting = true;
+            s_reroute_at = now;
+            banner_text("", "Rerouting...");
+            start_route(s_mode);
+            return;
+        }
+    } else {
+        s_off = 0;
+    }
+    /* The next turn: the first step ahead of here. */
+    int k = 1;
+    while (k < s_nsteps - 1 && s_cum[LV_MIN(s_stepv[k].pt, (uint32_t)s_npts - 1)] <= along + 5) k++;
+    const buddy_route_step_t *st = &s_stepv[LV_MIN(k, s_nsteps - 1)];
+    float to = s_cum[LV_MIN(st->pt, (uint32_t)s_npts - 1)] - along;
+    if (k != s_shown_step) {
+        s_shown_step = k;
+        set_icon(st);
+        ESP_LOGI(TAG, "next: step %d of %d", k, s_nsteps - 1);
+    }
+    if (to < 15) snprintf(big, sizeof(big), "Now");
+    else fmt_dist(big, sizeof(big), to);
+    buddy_route_step_text(st, small, sizeof(small));
+    banner_text(big, small);
+    /* Left: the route's time, in proportion. */
+    uint32_t secs = total > 0 ? (uint32_t)((double)s_time * left / total) : 0;
+    char t[24], d[24], b[64];
+    fmt_time(t, sizeof(t), secs);
+    fmt_dist(d, sizeof(d), left);
+    snprintf(b, sizeof(b), "%s \xC2\xB7 %s", t, d);
+    /* When you'll be there, big; what's left under it. */
+    struct tm tm;
+    if (muse_clock_now(&tm)) {
+        lv_label_set_text(s_bar_sub, b);
+        int m = (tm.tm_hour * 60 + tm.tm_min + (int)((secs + 59) / 60)) % (24 * 60), h = m / 60 % 12 ? m / 60 % 12 : 12;
+        snprintf(b, sizeof(b), "%d:%02d %s", h, m % 60, m < 12 * 60 ? "AM" : "PM");
+        lv_label_set_text(s_bar_main, b);
+    } else {
+        lv_label_set_text(s_bar_main, b);
+        lv_label_set_text(s_bar_sub, "");
+    }
+}
+
+void muse_nav_set_follow(muse_nav_follow_fn fn) { s_follow = fn; }
+
+bool muse_nav_going(void) { return s_going; }
 
 /* ---- directions asked for from elsewhere (Muse) ---- */
 
@@ -610,6 +967,8 @@ void muse_nav_build(lv_obj_t *page, bool night, muse_nav_origin_fn origin)
     if (!s_pts) s_pts = heap_caps_malloc(sizeof(*s_pts) * MAX_PTS, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_stepv) s_stepv = heap_caps_malloc(sizeof(*s_stepv) * MAX_STEPS, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_draw) s_draw = heap_caps_malloc(sizeof(*s_draw) * MAX_DRAW, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_cum) s_cum = heap_caps_malloc(sizeof(*s_cum) * MAX_PTS, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_going = s_rerouting = s_arrived = false;
 
     s_line = lv_line_create(page);
     lv_obj_add_flag(s_line, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_HIDDEN);
@@ -661,11 +1020,29 @@ void muse_nav_build(lv_obj_t *page, bool night, muse_nav_origin_fn origin)
     lv_label_set_text(xl, LV_SYMBOL_CLOSE);
     lv_obj_set_style_text_color(xl, lv_color_hex(fg()), 0);
     lv_obj_center(xl);
+
+    /* Go: over the card once there's a route. */
+    s_go = lv_button_create(page);
+    lv_obj_remove_style_all(s_go);
+    lv_obj_add_flag(s_go, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_size(s_go, 116, 46);
+    lv_obj_align(s_go, LV_ALIGN_BOTTOM_MID, 0, -146);
+    lv_obj_set_style_radius(s_go, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(s_go, lv_color_hex(0x30d158), 0);
+    lv_obj_set_style_bg_opa(s_go, LV_OPA_COVER, 0);
+    lv_obj_set_style_opa(s_go, LV_OPA_70, LV_STATE_PRESSED);
+    lv_obj_set_style_shadow_width(s_go, 14, 0);
+    lv_obj_set_style_shadow_opa(s_go, LV_OPA_30, 0);
+    lv_obj_set_ext_click_area(s_go, 6);
+    lv_obj_add_event_cb(s_go, on_go, LV_EVENT_CLICKED, NULL);
+    lv_obj_center(bui_text(s_go, BUI_HEADLINE, 0xffffff, "Go"));
+    build_guide();
 }
 
 void muse_nav_pin(double lat, double lon)
 {
     if (!s_card || s_task) return;
+    if (s_going) end_go();
     s_dlat = lat;
     s_dlon = lon;
     s_has_pin = true;
@@ -719,12 +1096,38 @@ void muse_nav_view(int z, double cx, double cy, int w, int h)
     lv_line_set_points(s_line, s_draw, (uint32_t)n);
     lv_obj_remove_flag(s_line, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s_pin);
-    lv_obj_move_foreground(s_card);
+    if (s_going) {
+        lv_obj_move_foreground(s_banner);
+        lv_obj_move_foreground(s_bar);
+    } else {
+        lv_obj_move_foreground(s_card);
+        show_go();
+    }
 }
 
 void muse_nav_tick(void)
 {
-    if (!s_card || s_state == s_shown_state) return;
+    if (!s_card) return;
+    if (s_state == 2 && s_route_gen != s_cum_gen) {
+        s_cum_gen = s_route_gen;
+        build_cum();
+    }
+    if (s_going) {
+        if (s_rerouting && s_state == 2 && s_cum_gen == s_route_gen) {
+            /* The new route (however quickly it came): on from its start, which is here. */
+            s_rerouting = false;
+            s_gi = 0;
+            s_off = 0;
+            s_shown_step = -2;
+            s_guide_at = 0;
+            s_shown_state = 2;
+            muse_nav_view(s_z, s_cx, s_cy, s_w, s_h);
+        }
+        if (s_state != s_shown_state) s_shown_state = s_state;
+        guide();
+        return;
+    }
+    if (s_state == s_shown_state) return;
     s_shown_state = s_state;
     char b[80];
     switch (s_state) {
@@ -740,6 +1143,7 @@ void muse_nav_tick(void)
     }
     lv_label_set_text(s_info, b);
     if (s_state == 2) muse_nav_view(s_z, s_cx, s_cy, s_w, s_h);
+    show_go();
 }
 
 bool muse_nav_busy(void) { return s_task != NULL; }
@@ -796,13 +1200,18 @@ void muse_nav_close(void)
     close_sheet();
     if (s_req.routing || s_req.searching) req_finish(false, "Maps was closed");
     for (int i = 0; i < 300 && s_task; i++) vTaskDelay(pdMS_TO_TICKS(10));   /* a route being found finishes first */
-    s_page = s_card = s_info = s_line = s_pin = s_steps = NULL;
+    s_page = s_card = s_info = s_line = s_pin = s_steps = s_go = NULL;
+    s_banner = s_b_icon = s_b_body = s_b_head = s_b_dot = s_b_dist = s_b_text = s_bar = s_bar_main = s_bar_sub = NULL;
+    s_going = s_rerouting = s_arrived = false;
     memset(s_mode_btn, 0, sizeof(s_mode_btn));
     s_has_pin = false;
     s_state = 0;
     heap_caps_free(s_pts);
     heap_caps_free(s_stepv);
     heap_caps_free(s_draw);
+    heap_caps_free(s_cum);
+    s_cum = NULL;
+    s_cum_gen = -1;
     s_pts = NULL;
     s_stepv = NULL;
     s_draw = NULL;

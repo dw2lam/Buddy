@@ -80,12 +80,15 @@ static uint32_t s_frame;
 static uint16_t s_land;
 
 static lv_obj_t *s_tile[3][3];   /* the tiles on screen, as images of the slots' pixels */
-static lv_obj_t *s_img, *s_dot, *s_halo, *s_hint, *s_attr;   /* s_img: the layer the tiles sit in, taking the drags */
+static lv_obj_t *s_img, *s_dot, *s_halo, *s_hint, *s_attr, *s_loc, *s_toast;   /* s_img: the layer the tiles sit in, taking the drags */
 static lv_timer_t *s_timer;
 static double s_cx, s_cy;     /* the view's centre, in pixels at zoom s_z */
 static int s_z = 14, s_w, s_h;
 static float s_vx, s_vy;      /* a fling, px a frame */
 static bool s_follow = true, s_night;
+static uint32_t s_btn_fg;
+static int64_t s_toast_until, s_finding_until;   /* the locate button's "Finding you..." */
+static int s_loc_shown = -1;                      /* its arrow blue (1) or not (0) */
 
 /*
  * Moving (a drag, a fling, a zoom): frames go straight to the panel
@@ -727,6 +730,66 @@ static void on_search_btn(lv_event_t *e)
     muse_nav_search();
 }
 
+static void toast(const char *text, int ms)
+{
+    if (!s_toast) return;
+    lv_label_set_text(lv_obj_get_child(s_toast, 0), text);
+    lv_obj_remove_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_toast);
+    s_toast_until = esp_timer_get_time() + ms * 1000LL;
+}
+
+/* The map back on here, following it, as close in as a street. */
+static bool go_here(void)
+{
+    double la, lo;
+    float acc;
+    if (!where(&la, &lo, &acc) || acc >= 2000) return false;
+    int z = s_z < 15 ? LV_CLAMP(s_zmin, 15, s_zmax + 1) : s_z;
+    double x, y;
+    geo_to_px(la, lo, z, &x, &y);
+    uint32_t off, len;
+    if (!find(z, (uint32_t)x / TILE, (uint32_t)y / TILE, &off, &len) &&
+        !find(z - 1, (uint32_t)x / TILE / 2, (uint32_t)y / TILE / 2, &off, &len)) {
+        toast("You're off these maps", 2500);
+        return true;
+    }
+    s_z = z;
+    s_cx = x;
+    s_cy = y;
+    s_follow = true;
+    s_vx = s_vy = 0;
+    s_dirty = true;
+    return true;
+}
+
+/* The arrow: back to here (a fresh look round first if the last is stale). */
+static void on_locate(lv_event_t *e)
+{
+    (void)e;
+    if (s_direct) return;
+    muse_locate_request_within(15);
+    s_follow = true;
+    if (!go_here()) {
+        toast("Finding you...", 8000);
+        s_finding_until = esp_timer_get_time() + 20000000;   /* a fix that comes in meanwhile is gone to */
+    }
+}
+
+/* Directions under way: the map follows here, at z. */
+static void follow(int z)
+{
+    z = LV_CLAMP(s_zmin, z, s_zmax + 1);
+    double f = ldexp(1.0, z - s_z);
+    s_cx *= f;
+    s_cy *= f;
+    s_z = z;
+    s_follow = true;
+    s_vx = s_vy = 0;
+    s_dirty = true;
+    go_here();
+}
+
 /* A place picked (search, Muse): the map goes there, close in. */
 static void focus(double lat, double lon)
 {
@@ -840,6 +903,9 @@ void muse_map_build(lv_obj_t *page)
     lv_obj_align(s_attr, LV_ALIGN_BOTTOM_MID, 0, -14);
     muse_nav_build(page, s_night, nav_origin);
     muse_nav_set_focus(focus);
+    muse_nav_set_follow(follow);
+    lv_obj_move_foreground(s_halo);   /* here over the route line, which went in after it */
+    lv_obj_move_foreground(s_dot);
     /* Search: the magnifier, left, opposite the zoom. */
     lv_obj_t *sb = lv_button_create(page);
     lv_obj_remove_style_all(sb);
@@ -848,13 +914,32 @@ void muse_map_build(lv_obj_t *page)
     lv_obj_set_style_bg_color(sb, lv_color_hex(btn_bg), 0);
     lv_obj_set_style_bg_opa(sb, LV_OPA_COVER, 0);
     lv_obj_set_style_opa(sb, LV_OPA_70, LV_STATE_PRESSED);
-    lv_obj_align(sb, LV_ALIGN_CENTER, -178, 0);
+    lv_obj_align(sb, LV_ALIGN_CENTER, -178, -34);
     lv_obj_add_event_cb(sb, on_search_btn, LV_EVENT_CLICKED, NULL);
     lv_obj_t *si = lv_image_create(sb);
     lv_image_set_src(si, &bui_glyph_search);
     lv_obj_set_style_image_recolor_opa(si, LV_OPA_COVER, 0);
     lv_obj_set_style_image_recolor(si, lv_color_hex(btn_fg), 0);
     lv_obj_center(si);
+    /* Here: the arrow under it, blue while the map is following here. */
+    s_btn_fg = btn_fg;
+    s_loc_shown = -1;
+    s_loc = bui_round_button(page, LV_SYMBOL_GPS, 54, btn_bg, btn_fg, on_locate, NULL);
+    lv_obj_align(s_loc, LV_ALIGN_CENTER, -178, 34);
+    s_toast = lv_obj_create(page);
+    lv_obj_remove_style_all(s_toast);
+    lv_obj_add_flag(s_toast, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(s_toast, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(s_toast, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_hor(s_toast, 16, 0);
+    lv_obj_set_style_pad_ver(s_toast, 8, 0);
+    lv_obj_set_style_radius(s_toast, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(s_toast, lv_color_hex(btn_bg), 0);
+    lv_obj_set_style_bg_opa(s_toast, LV_OPA_COVER, 0);
+    lv_obj_set_style_shadow_width(s_toast, 14, 0);
+    lv_obj_set_style_shadow_opa(s_toast, LV_OPA_30, 0);
+    bui_text(s_toast, BUI_SUBHEADLINE, btn_fg, "");
+    lv_obj_align(s_toast, LV_ALIGN_TOP_MID, 0, 40);
 
     /* Where to start: here (GPS, else the Wi-Fi fix), else the weather's
      * place, else the pack's middle. */
@@ -899,6 +984,28 @@ void muse_map_tick(void)
     muse_nav_tick();
     muse_locate_request();   /* every couple of minutes at most */
     if (!s_direct) place_dot();
+    int64_t now = esp_timer_get_time();
+    if (s_toast_until && now > s_toast_until) {
+        s_toast_until = 0;
+        lv_obj_add_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (s_finding_until) {
+        if (now > s_finding_until) {
+            s_finding_until = 0;
+            toast("Can't find you here", 2500);
+        } else if (go_here()) {
+            s_finding_until = 0;
+            s_toast_until = now;   /* found: the toast goes */
+        }
+    }
+    /* The arrow is blue while the map is on here. */
+    double la, lo;
+    float acc;
+    bool on = s_follow && where(&la, &lo, &acc) && acc < 2000;
+    if (on != s_loc_shown) {
+        s_loc_shown = on;
+        lv_obj_set_style_text_color(lv_obj_get_child(s_loc, 0), lv_color_hex(on ? 0x0a84ff : s_btn_fg), 0);
+    }
 }
 
 void muse_map_close(void)
@@ -907,7 +1014,8 @@ void muse_map_close(void)
     if (s_img) lv_obj_add_flag(s_img, LV_OBJ_FLAG_HIDDEN);   /* nothing draws the tiles once they're freed */
     if (s_timer) lv_timer_delete(s_timer);
     s_timer = NULL;
-    s_img = s_dot = s_halo = s_hint = s_attr = NULL;
+    s_img = s_dot = s_halo = s_hint = s_attr = s_loc = s_toast = NULL;
+    s_toast_until = s_finding_until = 0;
     s_stop = true;
     if (s_loader) xTaskNotifyGive(s_loader);
     for (int i = 0; i < 200 && s_loader; i++) vTaskDelay(pdMS_TO_TICKS(10));   /* it's mid-tile at most */

@@ -121,10 +121,13 @@ static void task(void *arg)
     }
 }
 
-void muse_locate_request(void)
+void muse_locate_request(void) { muse_locate_request_within(EVERY_US / 1000000); }
+
+void muse_locate_request_within(int secs)
 {
     int64_t now = esp_timer_get_time();
-    if (s_last_try && now - s_last_try < EVERY_US) return;
+    if (secs < 15) secs = 15;   /* BeaconDB is a community service: never hammered */
+    if (s_last_try && now - s_last_try < secs * 1000000LL) return;
     if (!muse_wifi_connected()) return;
     s_last_try = now;
     if (!s_task &&

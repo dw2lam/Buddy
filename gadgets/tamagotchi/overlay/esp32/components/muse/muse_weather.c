@@ -22,6 +22,7 @@
 #include "buddy_weather.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include "esp_log.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
 #include "esp_random.h"
 #include "muse_ui.h"
@@ -791,9 +792,7 @@ static void on_search(lv_event_t *e)
     lv_obj_set_style_pad_row(s_sheet_list, 8, 0);
     lv_obj_t *x = lv_button_create(sheet);
     lv_obj_remove_style_all(x);
-    lv_obj_add_flag(x, LV_OBJ_FLAG_FLOATING);
-    lv_obj_set_size(x, 136, 44);
-    lv_obj_align(x, LV_ALIGN_BOTTOM_MID, 0, -36);
+    lv_obj_set_size(x, 136, 44);   /* the list's last row: never over a result */
     lv_obj_set_style_radius(x, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(x, lv_color_hex(0x2c2c2e), 0);
     lv_obj_set_style_bg_opa(x, LV_OPA_COVER, 0);
@@ -828,7 +827,7 @@ static void open_add(void)
     lv_textarea_set_max_length(s_sheet_ta, 60);
     lv_textarea_set_placeholder_text(s_sheet_ta, "City");
     lv_obj_set_size(s_sheet_ta, 340, 48);
-    lv_obj_align(s_sheet_ta, LV_ALIGN_TOP_MID, 0, 72);
+    lv_obj_align(s_sheet_ta, LV_ALIGN_TOP_MID, 0, 56);
     lv_obj_set_style_text_font(s_sheet_ta, bui_font(BUI_BODY), 0);
     lv_obj_set_style_text_color(s_sheet_ta, lv_color_white(), 0);
     lv_obj_set_style_text_color(s_sheet_ta, lv_color_hex(0x8e8e93), LV_PART_TEXTAREA_PLACEHOLDER);
@@ -837,10 +836,15 @@ static void open_add(void)
     lv_obj_set_style_border_width(s_sheet_ta, 0, 0);
     lv_obj_set_style_radius(s_sheet_ta, 24, 0);
     lv_obj_set_style_pad_hor(s_sheet_ta, 18, 0);
-    lv_obj_set_style_pad_ver(s_sheet_ta, 12, 0);
+    /* Padding to the font's own line, so the line has exactly its room: a
+     * taller line scrolled up and down as the cursor moved (the field jumped). */
+    lv_obj_set_style_pad_ver(s_sheet_ta, (48 - lv_font_get_line_height(bui_font(BUI_BODY))) / 2, 0);
+    lv_obj_set_style_text_font(s_sheet_ta, bui_font(BUI_BODY), LV_PART_TEXTAREA_PLACEHOLDER);
+    lv_obj_set_scroll_dir(s_sheet_ta, LV_DIR_HOR);
+    lv_obj_set_scrollbar_mode(s_sheet_ta, LV_SCROLLBAR_MODE_OFF);
     lv_obj_add_state(s_sheet_ta, LV_STATE_FOCUSED);
     lv_obj_t *kb = muse_qwerty_create(s_sheet, s_sheet_ta);
-    lv_obj_align(kb, LV_ALIGN_TOP_MID, 0, 128);
+    lv_obj_align(kb, LV_ALIGN_TOP_MID, 0, 108);   /* suggestions, then the keys, clear of Send */
     lv_obj_add_event_cb(kb, on_search, LV_EVENT_READY, NULL);
     muse_qwerty_reset(kb, false);
     muse_qwerty_set_done_text("Search");

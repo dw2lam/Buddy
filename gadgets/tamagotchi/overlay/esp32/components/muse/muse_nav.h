@@ -19,6 +19,10 @@ void muse_nav_search(void);
 /* Where to look when a place is picked (the map centres on it). */
 typedef void (*muse_nav_focus_fn)(double lat, double lon);
 void muse_nav_set_focus(muse_nav_focus_fn fn);
+/* Turn by turn under way (Go): the map follows here at zoom z. */
+typedef void (*muse_nav_follow_fn)(int z);
+void muse_nav_set_follow(muse_nav_follow_fn fn);
+bool muse_nav_going(void);
 
 /* Directions asked for from any task (Muse's maps.directions): Maps opens,
  * the place is found and routed to by mode (0 car, 1 foot, 2 bike); done is

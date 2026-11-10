@@ -283,7 +283,7 @@ void muse_reply_compose(void)
     lv_textarea_set_max_length(s_ta, 500);
     lv_textarea_set_placeholder_text(s_ta, "Message Muse");
     lv_obj_set_size(s_ta, TEXT_W, 48);
-    lv_obj_align(s_ta, LV_ALIGN_TOP_MID, 0, 72);
+    lv_obj_align(s_ta, LV_ALIGN_TOP_MID, 0, 56);
     lv_obj_set_style_text_font(s_ta, bui_font(BUI_BODY), 0);
     lv_obj_set_style_text_color(s_ta, lv_color_white(), 0);
     lv_obj_set_style_text_color(s_ta, lv_color_hex(0x8e8e93), LV_PART_TEXTAREA_PLACEHOLDER);
@@ -292,11 +292,16 @@ void muse_reply_compose(void)
     lv_obj_set_style_border_width(s_ta, 0, 0);
     lv_obj_set_style_radius(s_ta, 24, 0);
     lv_obj_set_style_pad_hor(s_ta, 18, 0);
-    lv_obj_set_style_pad_ver(s_ta, 12, 0);
+    /* Padding to the font's own line, so the line has exactly its room: a
+     * taller line scrolled up and down as the cursor moved (the field jumped). */
+    lv_obj_set_style_pad_ver(s_ta, (48 - lv_font_get_line_height(bui_font(BUI_BODY))) / 2, 0);
+    lv_obj_set_style_text_font(s_ta, bui_font(BUI_BODY), LV_PART_TEXTAREA_PLACEHOLDER);
+    lv_obj_set_scroll_dir(s_ta, LV_DIR_HOR);
+    lv_obj_set_scrollbar_mode(s_ta, LV_SCROLLBAR_MODE_OFF);
     lv_obj_add_state(s_ta, LV_STATE_FOCUSED);
 
     lv_obj_t *kb = muse_qwerty_create(s_sheet, s_ta);
-    lv_obj_align(kb, LV_ALIGN_TOP_MID, 0, 128);
+    lv_obj_align(kb, LV_ALIGN_TOP_MID, 0, 108);   /* suggestions, then the keys, clear of Send */
     lv_obj_add_event_cb(kb, on_send, LV_EVENT_READY, NULL);
     muse_qwerty_reset(kb, false);
     muse_qwerty_set_done_text("Send");
