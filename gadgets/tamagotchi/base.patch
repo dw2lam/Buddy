@@ -2813,7 +2813,7 @@ index 79930f4..e210cad 100644
  
  void muse_state_init(void);
 diff --git a/esp32/components/muse/muse_ui.c b/esp32/components/muse/muse_ui.c
-index 2d617ea..be38306 100644
+index 2d617ea..93f192a 100644
 --- a/esp32/components/muse/muse_ui.c
 +++ b/esp32/components/muse/muse_ui.c
 @@ -14,6 +14,24 @@
@@ -3853,7 +3853,7 @@ index 2d617ea..be38306 100644
  void muse_ui_bench_page(bool settings)
  {
      s_bench_page = settings ? 1 : 0;   /* applied in the LVGL task */
-@@ -2088,13 +2618,256 @@ void muse_ui_request_snapshot(void)
+@@ -2088,13 +2618,259 @@ void muse_ui_request_snapshot(void)
      s_snapshot = true;
  }
  
@@ -3876,6 +3876,9 @@ index 2d617ea..be38306 100644
 +/* Muse (with room for a frame's movement) or a caption on this part of the rim. */
 +static bool glow_busy(const lv_area_t *a)
 +{
++    /* A page swipe owns the panel: the rim would be painted over the pages
++     * sliding by, at the face's moving (partly off-screen) place. */
++    if (muse_scroll_active()) return true;
 +    lv_area_t m;
 +    lv_obj_get_coords(s_canvas, &m);
 +    if (muse_pixel_smooth()) {
@@ -4112,7 +4115,7 @@ index 2d617ea..be38306 100644
      }
  #endif
      update_control_hints(muse_state_mode(NULL));
-@@ -2119,6 +2892,18 @@ static void frame_tick(lv_timer_t *timer)
+@@ -2119,6 +2895,18 @@ static void frame_tick(lv_timer_t *timer)
      if (update_sleep()) {
          return;
      }
@@ -4131,7 +4134,7 @@ index 2d617ea..be38306 100644
  #if CONFIG_MUSE_VIDEO
      if (muse_video_tick()) {
          muse_menu_close();
-@@ -2133,11 +2918,14 @@ static void frame_tick(lv_timer_t *timer)
+@@ -2133,11 +2921,14 @@ static void frame_tick(lv_timer_t *timer)
      if (s_image_dsc.data) {
          return;   /* the image covers the face */
      }
@@ -4149,7 +4152,7 @@ index 2d617ea..be38306 100644
  
      /* Fast attack, slow release keeps the mouth and meter lively but readable. */
      float level = muse_state_level();
-@@ -2161,6 +2949,8 @@ static void frame_tick(lv_timer_t *timer)
+@@ -2161,6 +2952,8 @@ static void frame_tick(lv_timer_t *timer)
      }
  
      update_status(mode, now);
@@ -4158,7 +4161,7 @@ index 2d617ea..be38306 100644
  }
  
  esp_err_t muse_ui_start(void)
-@@ -2207,11 +2997,29 @@ esp_err_t muse_ui_start(void)
+@@ -2207,11 +3000,29 @@ esp_err_t muse_ui_start(void)
      build_screen();
      if (s_settings) {
          muse_settings_ui_build(s_settings);
@@ -4188,7 +4191,7 @@ index 2d617ea..be38306 100644
      s_ready = true;
      muse_board->display_unlock();
  
-@@ -2229,6 +3037,66 @@ void muse_ui_show_face(void)
+@@ -2229,6 +3040,66 @@ void muse_ui_show_face(void)
      lv_tileview_set_tile(s_tv, s_face, muse_board->epaper ? LV_ANIM_OFF : LV_ANIM_ON);
  }
  
@@ -4255,7 +4258,7 @@ index 2d617ea..be38306 100644
  void muse_ui_set_swipe_enabled(bool enabled)
  {
      if (!s_tv) {
-@@ -2240,6 +3108,11 @@ void muse_ui_set_swipe_enabled(bool enabled)
+@@ -2240,6 +3111,11 @@ void muse_ui_set_swipe_enabled(bool enabled)
      s_next_settings_tick = 0;
  }
  
@@ -4825,3 +4828,159 @@ index e6b3054..7a1b4d8 100644
  // Run a scan and store the results in the internal cache. Returns count.
  int wifi_mgr_scan_and_cache(void);
  
+diff --git a/esp32/simulator/README.md b/esp32/simulator/README.md
+index adc0891..d3101a5 100644
+--- a/esp32/simulator/README.md
++++ b/esp32/simulator/README.md
+@@ -195,3 +195,151 @@ the bad line.
+ 
+ See [THIRD_PARTY.md](THIRD_PARTY.md) for the desktop dependency versions and
+ licenses.
++
++## Waveshare 1.75 simulator
++
++`ws175/` is a separate target: the Buddy gadget on a simulated Waveshare
++ESP32-S3-Touch-AMOLED-1.75, as close to the board as a Mac allows. macOS only.
++
++It compiles every `muse_*.c` the board build uses for its UI, input, settings,
++media and voice loop (`muse_app.c` included), the pure-logic parts of Buddy
++core (`buddy_ui`, fonts, glyphs, avatar, GPS, IMU, power, SD, route, weather),
++minimp3 and cJSON, against the board build's own generated `sdkconfig.h`
++(`build-muse-waveshare-s3-175-bench/config/`, else the snapshot in
++`ws175/config/`). LVGL 9.5.0 is configured from that same sdkconfig, so the
++colour depth, refresh period, draw units, fonts and gesture recognition match.
++The SF and New York fonts in `core/buddy_ui/fonts/custom` are used when present.
++
++### Build and run
++
++```sh
++esp32/simulator/ws175/run.sh              # builds into simulator/build-sim, opens the window and the panel
++esp32/simulator/ws175/run.sh --headless   # no window; commands on stdin
++```
++
++Or by hand: `cmake -S esp32/simulator/ws175 -B esp32/simulator/build-sim -G Ninja && cmake --build esp32/simulator/build-sim`.
++Keep build directories named `build-*`: `scripts/assemble.sh` and
++`scripts/save.py` skip those and would delete or save anything else.
++LVGL comes from the ESP-IDF component cache (or `managed_components/`, else a
++download) and is copied into the build directory once.
++
++Options: `--headless`, `--script FILE`, `--run-ms MS`, `--shot PATH`,
++`--sd DIR`, `--state DIR`, `--fresh` (factory settings), `--scale 1|actual|2`,
++`--fast`, `--cpu X`, `--no-panel`, `--no-calibrate`, `--free-int KB`,
++`--free-psram KB`, `--largest BYTES`. `SDL_VIDEODRIVER=dummy` also runs headless.
++
++### The window
++
++A borderless round 466 x 466 panel in a bezel, with PWR (upper) and BOOT
++(lower) on the right where the firmware's hints point. The mouse is a finger
++(one finger, like the CST9217): press, drag, long-press, swipe. A trackpad
++pinch is a two-finger pinch (LVGL's gesture recognizer, as the board's touch
++adapter feeds it; Maps zooms with it). Drag the bezel to move the window.
++Keys: Space holds BOOT (talk), P saves a PNG, 1 / 2 / 3 = 1x / actual size
++(the 1.75" circle at its real size on this display) / 2x, Cmd-, the panel.
++
++### What's emulated
++
++- **Panel (CO5300 over QSPI):** LVGL renders as on the board, 118-line bands
++  in two PSRAM buffers, RGB565 swapped, even-aligned areas. "Board speed" (on by
++  default) paces flushes like the 80 MHz link: ~150 us + 48 us/KB a band, a
++  full screen ~22 ms, LVGL drawing the next band meanwhile, and each band held
++  until it can't tear against the panel's 16.8 ms scan, as `muse_lcd_bands.c`
++  does. The direct path (`muse_lcd_bands_frame`: map pans, glow, page slides)
++  goes straight to the panel memory. `--fast` drops the pacing; `--cpu X`
++  also slows LVGL's drawing to approach the S3's speed. Brightness (0x51),
++  sleep (SLPIN) and display pause show as on the panel. FPS in the panel.
++- **Memory:** `heap_caps_*`, plain `malloc` and task stacks are metered in two
++  pools with the board's sizes from its ELF (PSRAM 8 MB less the XIP copy and
++  `.ext_ram.bss` = 4.76 MB; internal 237 KB) and ESP-IDF's placement rules
++  (`malloc` up to 2048 B internal, larger PSRAM; `MALLOC_CAP_*` honoured).
++  Once up, what the board's radios, Link and chat hold is set aside so free
++  memory matches the board's logs: internal ~21 KB free, largest block 7.5 KB,
++  and ~590 KB PSRAM free with Maps open. Allocations fail where they would on
++  the board (Maps' router falls back to its smaller arena, for one).
++  LVGL's pointer-heavy blocks are booked at their 32-bit size.
++  `MUSE_SIM_HEAPLOG=BYTES` logs every allocation that big with its caller.
++- **AXP2101 and QMI8658** are register-level models on the I2C bus, so
++  `buddy_power` and `buddy_imu` run unchanged: battery %, VBAT, USB, charge
++  phase and current, the PWR key's edge / short / long latches, the 10 s
++  hold-off cut and soft power-off; the accelerometer from the panel's lean and
++  tip sliders, shake and pick-up. BOOT is GPIO0.
++- **GPS on UART1:** a module talking NMEA at its own baud (9600 by default;
++  the firmware's baud search finds it). Not fitted by default, as on the board.
++  Fix at the board's position, or replay a route (`lat lon` points like the
++  host route dumper's, or an NMEA log) at a speed along it, a fix a second.
++- **microSD:** a folder (default `simulator/build-sim-data/sd`) mounted at
++  `/sdcard` by the firmware's own watcher: `/Maps` (`*-day.tpk`,
++  `*-night.tpk`, `*-car|foot|bike.rpk`), `/buddy/weather/*.bimg`, `/Music`,
++  `/Notes`, `/Recordings`, `/Tracks`, `weather.json`. Symlinks work, so the
++  big packs needn't be copied: `ln -s ~/Developer/Buddy/.mapwork/out/ontario-* build-sim-data/sd/Maps/`.
++  To use the real card's contents, copy its top level into that folder (or
++  pass `--sd /Volumes/CARD`). Pull the card with the panel's checkbox.
++- **Wi-Fi:** made-up access points (Home, Buddy-Guest...), saved networks,
++  joining, scans, "not nearby". Joined and online, requests go out through the
++  Mac (libcurl): Open-Meteo, its geocoding, Nominatim, IP location. BeaconDB is
++  answered with the board's position (made-up BSSIDs can't be located);
++  `sim.wifiloc=real` sends it for real.
++- **Clock:** the RTC reads 1970 + uptime until SNTP syncs (needs Wi-Fi), then
++  the Mac's clock plus an offset: set a time of day to see day / night skies.
++- **Audio:** the codecs keep I2S time. The mic hears the panel's level; the
++  speaker is muted (metered only) unless "Speaker out" is turned on.
++- **Muse chat:** a stand-in. The real voice loop runs (listening, sending,
++  thinking, speaking, the reply card), but the reply is the panel's text and
++  nothing leaves the Mac. An SDK token, if given (`MUSE_SDK_TOKEN` or
++  `>sdk_token=`), stays in memory: the NVS file (`build-sim-data/state/nvs.txt`)
++  never holds keys with token, pass, psk or secret in their name.
++
++### Console and scripts
++
++stdin is the board's serial console: `>ui=apps`, `>app=Maps`, `>tap=x,y`,
++`>path=x,y;x,y`, `>gps=$GNRMC...`, `>pin=lat,lon`, `>nav=walk:Union Station`,
++`>mem`, `>aod=1`, `d` / `u` and the rest from `muse_input.c`, with the same
++`@...` answers. The simulator adds:
++
++| Line | Does |
++|---|---|
++| `shot:PATH` / `shot:seen:PATH` | PNG of the panel's memory / as seen (brightness, asleep) |
++| `wait:MS`, `wait:ready` | pause a script; wait until the UI is up |
++| `sim.status`, `sim.tasks`, `sim.help` | state, tasks, every command |
++| `sim.tap=X,Y` `sim.hold=X,Y,MS` `sim.swipe=X1,Y1,X2,Y2,MS` `sim.path=X,Y;...` `sim.pinch=S` | the finger, through the touch driver |
++| `sim.pwr=click\|long\|down\|up` `sim.boot=...` `sim.talk=MS` | buttons; talk holds BOOT while the mic hears a voice |
++| `sim.battery=N` `sim.usb=0\|1` `sim.charge=0\|1` | power |
++| `sim.tilt=ROLL,PITCH` `sim.shake` `sim.nudge` | IMU |
++| `sim.time=HH:MM` `sim.timeoffset=S` | clock |
++| `sim.wifi=0\|1` `sim.net=0\|1` `sim.sd=in\|out` | radio, internet, card |
++| `sim.gps=none\|nofix\|fix\|replay` `sim.pos=LAT,LON` `sim.replay=FILE` `sim.replayspeed=M/S` | GPS |
++| `sim.speed=board\|fast` `sim.cpu=X` | panel pacing |
++| `sim.winshot=PATH` | the window and panel as the app draws them |
++
++Example: route replay with turn by turn.
++
++```sh
++cat > /tmp/go.txt <<'S'
++sim.pos=43.46420,-80.52085
++sim.gps=fix
++wait:ready
++>ui=apps
++>app=Maps
++wait:3000
++>pin=43.47269,-80.54432
++wait:1500
++sim.tap=140,402
++wait:3000
++sim.tap=233,297
++sim.replayspeed=20
++sim.replay=/path/to/route.txt
++wait:60000
++shot:/tmp/nav.png
++quit
++S
++esp32/simulator/ws175/run.sh --headless --script /tmp/go.txt
++```
++
++### Not the board
++
++No ESP32 CPU or instruction timing (drawing is faster unless `--cpu`), no real
++radios (Wi-Fi, BLE, Link and the Muse session are stand-ins and their memory is
++a fixed set-aside), no AirPlay, no light sleep (pausing the display is
++modelled, power draw isn't), no video. Fragmentation is modelled only as the
++largest internal block. The panel's colours are RGB565 shown on a Mac display.

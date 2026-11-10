@@ -923,8 +923,8 @@ static void place_controls(void)
 
 static void build_body(const buddy_weather_t *w)
 {
+    s_n_cards = 0;   /* first: lv_obj_clean scrolls s_body back, and tint_cards would touch the deleted cards */
     lv_obj_clean(s_body);
-    s_n_cards = 0;
     char b[48], b2[64];
 
     lv_obj_t *top = lv_obj_create(s_body);
@@ -1054,8 +1054,8 @@ static void build_body(const buddy_weather_t *w)
 
 static void build_empty(void)
 {
+    s_n_cards = 0;   /* first: lv_obj_clean scrolls s_body back, and tint_cards would touch the deleted cards */
     lv_obj_clean(s_body);
-    s_n_cards = 0;
     char msg[80];
     if (s_cur > 0) snprintf(msg, sizeof(msg), "%s", s_places[s_cur].name);
     lv_obj_t *l = text(s_body, BUI_HEADLINE, LV_OPA_COVER,

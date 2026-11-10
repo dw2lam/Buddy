@@ -232,6 +232,8 @@ void muse_scroll_attach(lv_obj_t *tv, lv_obj_t *const *tiles, int n)
     ESP_LOGI(TAG, "%d pages", s_n);
 }
 
+bool muse_scroll_active(void) { return s_active; }
+
 void muse_scroll_pause(bool paused)
 {
     if (paused == s_paused) return;
