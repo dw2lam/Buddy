@@ -1,12 +1,19 @@
 /*
  * Glow: light round a round screen's rim while you talk to it.
  *
- * Two looks:
- *   Flow  three currents of colour drift round the edge at their own speeds
- *         and mix where they meet; the light reaches inward as far as the
- *         voice pushes it.
- *   Beam  one bright head with a long fading tail circles the rim, swelling
- *         with the voice.
+ * Looks:
+ *   Flow   three currents of colour drift round the edge at their own speeds
+ *          and mix where they meet; the light reaches inward as far as the
+ *          voice pushes it.
+ *   Beam   one bright head with a long fading tail circles the rim, swelling
+ *          with the voice.
+ *   Comet  a thin, quick comet: a sharp head and a short tail.
+ *   Sweep  the palette as a gradient all the way round, turning.
+ *   Pulse  a thin ring that brightens and swells with the voice.
+ *   Wave   the voice as ripples: the ring reaches in where it's loud.
+ * The whole rim is redrawn every frame (it used to be half a frame each, so
+ * a beam jumped where the halves met), at 1024 steps round; the thin looks
+ * reach in only 12-14 px, so the panel's link has time for them and Muse.
  * Listening it answers your voice, thinking it hurries round, speaking it
  * breathes with the reply.
  *
@@ -20,7 +27,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 typedef enum { BUI_GLOW_OFF, BUI_GLOW_LISTEN, BUI_GLOW_THINK, BUI_GLOW_SPEAK } bui_glow_mode_t;
-typedef enum { BUI_GLOW_FLOW, BUI_GLOW_BEAM, BUI_GLOW_STYLE_COUNT } bui_glow_style_t;
+typedef enum { BUI_GLOW_FLOW, BUI_GLOW_BEAM, BUI_GLOW_COMET, BUI_GLOW_SWEEP, BUI_GLOW_PULSE, BUI_GLOW_WAVE,
+               BUI_GLOW_STYLE_COUNT } bui_glow_style_t;
 typedef enum { BUI_GLOW_ACCENT, BUI_GLOW_VIVID, BUI_GLOW_MONO, BUI_GLOW_OCEAN, BUI_GLOW_SUNSET,
                BUI_GLOW_PALETTE_COUNT } bui_glow_palette_t;
 typedef struct bui_glow bui_glow_t;
@@ -42,7 +50,7 @@ void bui_glow_set(bui_glow_t *g, bui_glow_mode_t mode, float level, uint32_t acc
 #include <math.h>
 #include <string.h>
 
-#define GLOW_ANG 256        /* angle steps round the rim, under 6 px each on a 466 px screen */
+#define GLOW_ANG 1024       /* angle steps round the rim, ~1.4 px each on a 466 px screen */
 #define GLOW_BAND 34        /* deepest the light reaches, px */
 #define DEPTHS 36           /* GLOW_BAND + 2 */
 #define OUTSIDE 0xffff      /* map entry for pixels off the band */
@@ -64,6 +72,8 @@ struct bui_glow {
     float cur[CURRENTS][3];             /* shown, easing toward them */
     float pos[CURRENTS], speed[CURRENTS], width[CURRENTS], amp[CURRENTS];
     float beam;                         /* the beam's head, in turns */
+    float sweep;                        /* Sweep's and Wave's turn of the palette, in turns */
+    float wave_ph[3];                   /* Wave's ripples */
     bool lit;
     /* per frame, per angle */
     uint16_t r_[GLOW_ANG], g_[GLOW_ANG], b_[GLOW_ANG];
@@ -258,6 +268,76 @@ static float beam_at(const bui_glow_t *g, float a, float tail, float col[3])
     return e;
 }
 
+/* How far in each look may reach, px: the thin ones leave the panel's link
+ * time for Muse in the same frame. */
+static const float MAX_REACH[BUI_GLOW_STYLE_COUNT] = { 24, 22, 14, 12, 12, 24 };
+
+/* The palette's three colours as a loop, at u turns round it. */
+static void loop_colour(const bui_glow_t *g, float u, float col[3])
+{
+    u -= floorf(u);
+    float m = u * CURRENTS;
+    int i = (int)m;
+    float f = m - (float)i;
+    f = f * f * (3 - 2 * f);
+    const float *a = g->cur[i % CURRENTS], *b = g->cur[(i + 1) % CURRENTS];
+    for (int c = 0; c < 3; c++) col[c] = a[c] + (b[c] - a[c]) * f;
+}
+
+/* The newer looks: colour, brightness (about 0..1.3) and reach at angle a.
+ * They show fully as soon as the glow is on (presence), the voice adding to
+ * that, so a quiet room still gets a clear ring. */
+static void look_at(const bui_glow_t *g, float a, float col[3], float *lum, float *reach)
+{
+    float lv = g->level_s, pres = fminf(g->energy / 0.4f, 1.0f);
+    switch (g->style) {
+    case BUI_GLOW_COMET: {
+        float b = wrap(g->beam - a);                    /* turns behind the head */
+        float head = expf(-(b * 48) * (b * 48));
+        float tail = 0.24f + 0.2f * lv;
+        float e = 1.4f * head;
+        float u = 0;
+        if (b > 0 && b < tail) {
+            u = b / tail;
+            e += (1 - u) * (1 - u) * 1.05f;
+        }
+        loop_colour(g, 0.5f * u, col);
+        for (int c = 0; c < 3; c++) col[c] += (255 - col[c]) * 0.45f * head;
+        *lum = (0.06f + e * (0.85f + 0.4f * lv)) * pres;
+        *reach = 4 + 10 * fminf(e, 1.0f) * pres;
+        break;
+    }
+    case BUI_GLOW_SWEEP:
+        loop_colour(g, a + g->sweep, col);
+        *lum = (0.85f + 0.12f * sinf(TAU * (a * 2 + g->sweep * 3)) + 0.3f * lv) * pres;
+        *reach = (6 + 6 * lv) * pres;
+        break;
+    case BUI_GLOW_PULSE: {
+        /* One colour, the palette's first, drifting a touch toward the next round the ring. */
+        loop_colour(g, 0.18f * (0.5f + 0.5f * cosf(TAU * (a - g->sweep))), col);
+        float breathe = g->mode == BUI_GLOW_THINK ? 0.5f + 0.5f * sinf(g->t * 5.5f) : lv;
+        *lum = (0.55f + 0.7f * breathe) * pres;
+        *reach = (4 + 8 * breathe) * pres;
+        break;
+    }
+    case BUI_GLOW_WAVE: {
+        loop_colour(g, a + g->sweep, col);
+        /* Ripples round the ring, as tall as the voice is loud. */
+        float w = 0.5f * sinf(TAU * a * 3 + g->wave_ph[0]) + 0.3f * sinf(TAU * a * 5 - g->wave_ph[1]) +
+                  0.2f * sinf(TAU * a * 9 + g->wave_ph[2]);
+        float env = 0.5f + 0.5f * w;                    /* 0..1 */
+        float amp = g->mode == BUI_GLOW_THINK ? 0.5f : fminf(0.2f + 1.1f * lv, 1.0f);
+        *lum = (0.7f + 0.6f * env * amp) * pres;
+        *reach = (4 + 20 * env * amp) * pres;
+        break;
+    }
+    default:
+        *lum = 0;
+        *reach = 0;
+        break;
+    }
+}
+
 /* Colours and reach for angles [i0, i1); returns the deepest reach among them. */
 static float build(bui_glow_t *g, int i0, int i1, int unused)
 {
@@ -269,13 +349,18 @@ static float build(bui_glow_t *g, int i0, int i1, int unused)
     }
     float tail = 0.36f + 0.2f * g->level_s + (g->mode == BUI_GLOW_SPEAK ? 0.08f * sinf(g->t * 5) : 0);
 
-    float reach_max = 0;
+    float reach_max = 0, cap = MAX_REACH[g->style];
+    bool older = g->style == BUI_GLOW_FLOW || g->style == BUI_GLOW_BEAM;
     for (int i = i0; i < i1; i++) {
-        float a = (float)i / GLOW_ANG, col[3];
-        float sum = g->style == BUI_GLOW_BEAM ? beam_at(g, a, tail, col) : flow_at(g, a, inv_w, amps, col);
-        /* A faint ring all the way round, so the edge never goes fully dark mid-sentence. */
-        float base = g->style == BUI_GLOW_BEAM ? 0.1f : 0.16f;
-        float lum = (base + sum) * g->energy * (g->style == BUI_GLOW_BEAM ? 1.25f : 1.0f);
+        float a = (float)i / GLOW_ANG, col[3], lum, reach = 0;
+        if (older) {
+            float sum = g->style == BUI_GLOW_BEAM ? beam_at(g, a, tail, col) : flow_at(g, a, inv_w, amps, col);
+            /* A faint ring all the way round, so the edge never goes fully dark mid-sentence. */
+            float base = g->style == BUI_GLOW_BEAM ? 0.1f : 0.16f;
+            lum = (base + sum) * g->energy * (g->style == BUI_GLOW_BEAM ? 1.25f : 1.0f);
+        } else {
+            look_at(g, a, col, &lum, &reach);
+        }
         /* Bright where light piles up, whitening a touch at the hottest. */
         float wht = lum > 1 ? fminf((lum - 1) * 0.6f, 0.5f) : 0;
         float bright = fminf(lum, 1.0f);
@@ -283,7 +368,9 @@ static float build(bui_glow_t *g, int i0, int i1, int unused)
         g->r_[i] = (uint16_t)col[0];
         g->g_[i] = (uint16_t)col[1];
         g->b_[i] = (uint16_t)col[2];
-        float reach = 6 + (GLOW_BAND - 8) * fminf(0.25f + 0.85f * lum, 1.0f);
+        if (older) reach = 6 + (GLOW_BAND - 8) * fminf(0.25f + 0.85f * lum, 1.0f);
+        if (reach > cap) reach = cap;
+        if (reach < 2) reach = 2;
         if (reach > reach_max) reach_max = reach;
         g->inv[i] = (uint16_t)(255.0f * 256.0f / reach);
     }
@@ -331,9 +418,20 @@ bool bui_glow_step(bui_glow_t *g, float dt)
         for (int c = 0; c < 3; c++) g->cur[k][c] += (g->rgb[k][c] - g->cur[k][c]) * kc;
         g->pos[k] += g->speed[k] * spin * dt;
     }
-    /* The beam laps in about two seconds, faster while thinking and with a loud voice. */
-    g->beam += dt * (0.45f + 0.35f * g->level_s) * (g->mode == BUI_GLOW_THINK ? 2.2f : 1.0f);
+    /* The beam laps in about two seconds, faster while thinking and with a loud
+     * voice; the comet quicker still. */
+    float lap = (0.45f + 0.35f * g->level_s) * (g->mode == BUI_GLOW_THINK ? 2.2f : 1.0f);
+    if (g->style == BUI_GLOW_COMET) lap *= 1.6f;
+    g->beam += dt * lap;
     g->beam -= floorf(g->beam);
+    float turn = g->mode == BUI_GLOW_THINK ? 0.55f : g->mode == BUI_GLOW_SPEAK ? 0.22f : 0.14f + 0.2f * g->level_s;
+    g->sweep += dt * turn;
+    g->sweep -= floorf(g->sweep);
+    static const float RIPPLE[3] = { 2.3f, 3.1f, 4.7f };
+    for (int k = 0; k < 3; k++) {
+        g->wave_ph[k] += dt * RIPPLE[k] * (g->mode == BUI_GLOW_THINK ? 1.6f : 1.0f + 1.5f * g->level_s);
+        if (g->wave_ph[k] > TAU) g->wave_ph[k] -= TAU;
+    }
 
     if (g->energy < 0.004f) {
         if (!g->lit) return false;
@@ -344,17 +442,8 @@ bool bui_glow_step(bui_glow_t *g, float dt)
     }
     g->lit = true;
 
-    if (g->half == 2) {
-        build(g, 0, GLOW_ANG, 0);
-        g->reach_half[1] = g->reach_half[0];
-    } else if (g->half == 0) {
-        /* The top half of the screen is the angles either side of 0. */
-        float r1 = build(g, GLOW_ANG * 3 / 4, GLOW_ANG, 0);
-        float r2 = build(g, 0, GLOW_ANG / 4, 0);
-        g->reach_half[0] = fmaxf(r1, r2);
-    } else {
-        g->reach_half[1] = build(g, GLOW_ANG / 4, GLOW_ANG * 3 / 4, 0);
-    }
+    /* The whole rim every frame. */
+    g->reach_half[0] = g->reach_half[1] = build(g, 0, GLOW_ANG, 0);
     return true;
 }
 
@@ -385,7 +474,6 @@ static lv_draw_buf_t *s_strips[STRIPS];
 static bool s_strip_busy[STRIPS];
 static bool s_dark = true;
 static float s_band_prev[2];
-static int s_half;
 
 static lv_result_t dec_info(lv_image_decoder_t *dec, lv_image_decoder_dsc_t *dsc, lv_image_header_t *header)
 {
@@ -537,19 +625,22 @@ volatile int bui_glow_debug;   /* bench: 1 skips the render, 2 the redraw */
  * while LVGL draws Muse. A rectangle the host says is in use (Muse, a
  * caption) still goes through LVGL. */
 
+#define SEND_MAX 64
+
 static bui_glow_send_fn s_send;
 static bui_glow_busy_fn s_busy;
 static SemaphoreHandle_t s_go;
-static uint16_t *s_lut_copy;
-static volatile int s_send_half = -1;      /* the half queued for the task */
 static volatile bool s_sending;
-static lv_area_t s_send_rects[24];
+static lv_area_t s_send_rects[SEND_MAX];
 static volatile int s_send_n;
 static lv_area_t s_obj_coords;
 
 typedef struct {
     int x1, y1;
 } fill_arg_t;
+static fill_arg_t s_fill_args[SEND_MAX];
+static void *s_fill_argp[SEND_MAX];
+static int s_rect_xy[SEND_MAX][4];
 
 /* Rows of a rectangle in the panel's byte order (RGB565, bytes swapped). */
 static void fill_rows(uint8_t *dst, int stride, int row, int rows, void *arg)
@@ -563,7 +654,7 @@ static void fill_rows(uint8_t *dst, int stride, int row, int rows, void *arg)
         const uint16_t *m = &g->map[y * g->d + (a->x1 - s_obj_coords.x1)];
         for (int x = 0; x < w; x++) {
             uint16_t v = m[x];
-            uint16_t c = v == OUTSIDE ? 0 : s_lut_copy[v];
+            uint16_t c = v == OUTSIDE ? 0 : g->lut[v];   /* the tick builds no new one till this is sent */
             out[x] = (uint16_t)(c >> 8 | c << 8);
         }
     }
@@ -574,13 +665,18 @@ static void send_task(void *arg)
     (void)arg;
     for (;;) {
         xSemaphoreTake(s_go, portMAX_DELAY);
-        memcpy(s_lut_copy, s_g->lut, (size_t)GLOW_ANG * DEPTHS * 2);
         int n = s_send_n;
         for (int i = 0; i < n; i++) {
-            fill_arg_t fa = { s_send_rects[i].x1, s_send_rects[i].y1 };
-            s_send(s_send_rects[i].x1, s_send_rects[i].y1, s_send_rects[i].x2 + 1, s_send_rects[i].y2 + 1,
-                   fill_rows, &fa);
+            const lv_area_t *r = &s_send_rects[i];
+            s_fill_args[i] = (fill_arg_t){ r->x1, r->y1 };
+            s_fill_argp[i] = &s_fill_args[i];
+            s_rect_xy[i][0] = r->x1;
+            s_rect_xy[i][1] = r->y1;
+            s_rect_xy[i][2] = r->x2 + 1;
+            s_rect_xy[i][3] = r->y2 + 1;
         }
+        /* The whole rim as one job: one wait for the scan, not one a piece. */
+        s_send(n, (const int (*)[4])s_rect_xy, fill_rows, s_fill_argp);
         s_sending = false;
     }
 }
@@ -588,9 +684,8 @@ static void send_task(void *arg)
 bool bui_glow_set_direct(bui_glow_send_fn send, bui_glow_busy_fn busy)
 {
     if (s_go) return true;
-    s_lut_copy = heap_caps_malloc((size_t)GLOW_ANG * DEPTHS * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_go = xSemaphoreCreateBinary();
-    if (!s_lut_copy || !s_go ||
+    if (!s_go ||
         xTaskCreateWithCaps(send_task, "glow_send", 3072, NULL, 4, NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         return false;
     }
@@ -599,8 +694,9 @@ bool bui_glow_set_direct(bui_glow_send_fn send, bui_glow_busy_fn busy)
     return true;
 }
 
-/* The half's rectangles, even-aligned for the panel; those the host is using
- * go to LVGL instead. Returns how many are for the task. */
+/* The rim's rectangles (half: 0 top, 1 bottom, 2 all), even-aligned for the
+ * panel; those the host is using go to LVGL instead. Returns how many are for
+ * the task. */
 static int plan_direct(lv_obj_t *obj, float depth, int half)
 {
     lv_area_t c;
@@ -612,9 +708,15 @@ static int plan_direct(lv_obj_t *obj, float depth, int half)
     int32_t mid = c.y1 + (c.y2 - c.y1 + 1) / 2;
     int32_t from = half == 1 ? mid : c.y1, to = half == 0 ? mid - 1 : c.y2;
     int n = 0;
-    for (int32_t y = from; y <= to; y += SLAB_ROWS) {
+    for (int32_t y = from; y <= to;) {
+        /* Slabs: short at the top and bottom, where the band runs across and a
+         * tall slab would sweep in the hole inside it; tall down the sides. */
+        int32_t off = LV_ABS(y - (c.y1 + c.y2) / 2), half_h = (c.y2 - c.y1) / 2;
+        int32_t slab = off > half_h - dpx * 3 ? LV_MAX(4, dpx / 2) : SLAB_ROWS * 2;
+        int32_t y2 = LV_MIN(y + slab - 1, to);
         lv_area_t p[2];
-        int k = band_pieces(&c, y, LV_MIN(y + SLAB_ROWS - 1, to), dpx, p);
+        int k = band_pieces(&c, y, y2, dpx, p);
+        y = y2 + 1;
         for (int i = 0; i < k; i++) {
             lv_area_t a = p[i];
             a.x1 = LV_MAX(a.x1, c.x1) & ~1;
@@ -642,6 +744,7 @@ void bui_glow_tick(lv_obj_t *obj, float dt)
 
 void bui_glow_tick_ex(lv_obj_t *obj, float dt, bool direct)
 {
+    static float owed;   /* time from ticks skipped while the last rim was still going out */
     if (!obj || !s_g) return;
     if (bui_glow_debug & 1) {
         s_dark = false;
@@ -649,30 +752,34 @@ void bui_glow_tick_ex(lv_obj_t *obj, float dt, bool direct)
         return;
     }
     direct = direct && s_go;
-    /* The task still on the last half: build nothing new until it's done. */
-    if (direct && s_sending) return;
-    s_half ^= 1;
-    s_g->half = s_half;
+    if (direct && s_sending) {
+        owed += dt;
+        return;
+    }
+    dt += owed;
+    owed = 0;
+    s_g->half = 2;
     if (bui_glow_step(s_g, dt)) {
         if (bui_glow_debug & 2) return;
         s_dark = !s_g->lit;
-        float now = bui_glow_reach_half(s_g, s_half);
+        float now = bui_glow_reach(s_g);
         if (!s_g->lit) {
-            /* Gone dark: clear both halves at once, through LVGL. */
+            /* Gone dark: clear it all, through LVGL. */
             invalidate_band(obj, fmaxf(s_band_prev[0], s_band_prev[1]), 2);
             s_band_prev[0] = s_band_prev[1] = 0;
             return;
         }
-        float depth = fmaxf(now, s_band_prev[s_half]);
-        s_band_prev[s_half] = now;
+        /* As deep as it reaches now, or did last frame (to clear what's left). */
+        float depth = fmaxf(now, s_band_prev[0]);
+        s_band_prev[0] = s_band_prev[1] = now;
         if (direct) {
-            s_send_n = plan_direct(obj, depth, s_half);
+            s_send_n = plan_direct(obj, depth, 2);
             if (s_send_n) {
                 s_sending = true;
                 xSemaphoreGive(s_go);
             }
         } else {
-            invalidate_band(obj, depth, s_half);
+            invalidate_band(obj, depth, 2);
         }
     }
 }

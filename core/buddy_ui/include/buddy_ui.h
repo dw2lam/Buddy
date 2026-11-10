@@ -34,7 +34,8 @@ typedef enum {
     BUI_HOME_COUNT
 } bui_home_t;
 /* The voice glow's look and colours (bui_glow_*). */
-typedef enum { BUI_GLOW_FLOW, BUI_GLOW_BEAM, BUI_GLOW_STYLE_COUNT } bui_glow_style_t;
+typedef enum { BUI_GLOW_FLOW, BUI_GLOW_BEAM, BUI_GLOW_COMET, BUI_GLOW_SWEEP, BUI_GLOW_PULSE, BUI_GLOW_WAVE,
+               BUI_GLOW_STYLE_COUNT } bui_glow_style_t;
 typedef enum { BUI_GLOW_ACCENT, BUI_GLOW_VIVID, BUI_GLOW_MONO, BUI_GLOW_OCEAN, BUI_GLOW_SUNSET,
                BUI_GLOW_PALETTE_COUNT } bui_glow_palette_t;
 
@@ -174,11 +175,12 @@ float bui_glow_reach_half(const bui_glow_t *g, int half);
 lv_obj_t *bui_glow_obj(lv_obj_t *parent, bui_glow_t *g);
 void bui_glow_tick(lv_obj_t *obj, float dt);
 /* Straight to the panel when nothing else shows on the rim (see bui_glow.c).
- * send draws (x1, y1)-(x2, y2), end exclusive, calling fill for its rows in the
- * panel's byte order, and returns once sent; busy says a rectangle (inclusive)
- * has something else on it, so LVGL draws that one. */
+ * send draws n rectangles, rect[i] = {x1, y1, x2, y2} with ends exclusive,
+ * calling fill with args[i] for rectangle i's rows in the panel's byte order,
+ * and returns once all are sent; busy says a rectangle (inclusive) has
+ * something else on it, so LVGL draws that one. */
 typedef void (*bui_glow_fill_fn)(uint8_t *dst, int stride, int row, int rows, void *arg);
-typedef void (*bui_glow_send_fn)(int x1, int y1, int x2, int y2, bui_glow_fill_fn fill, void *arg);
+typedef void (*bui_glow_send_fn)(int n, const int (*rect)[4], bui_glow_fill_fn fill, void *const *args);
 typedef bool (*bui_glow_busy_fn)(const lv_area_t *area);
 bool bui_glow_set_direct(bui_glow_send_fn send, bui_glow_busy_fn busy);
 void bui_glow_tick_ex(lv_obj_t *obj, float dt, bool direct);

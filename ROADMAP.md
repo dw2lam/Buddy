@@ -67,7 +67,7 @@ Tested by driving the real UI with simulated touch and GPS, on the board:
 - [ ] Real compass heading while standing still (needs a magnetometer, see below)
 - [ ] Editorial New and Neue Montreal, once their font files are here (`scripts/gen_fonts.py`)
 - [ ] Pet behaviours for the gadget (original, to be designed)
-- [ ] Glow at a steady 60 fps: 40 to 50 while lit now (see Feature notes)
+- [ ] Glow at a steady 60 fps: rebuilt 2026-11-10 (whole rim every frame in one batched send, 1024 steps round, thin looks Comet/Sweep/Pulse/Wave capped at 12-24 px); sim-checked, fps on the board to measure
 - [ ] AirPlay 2 receiver, after [airplay-esp32](https://github.com/rbouteiller/airplay-esp32) (see Feature notes)
 - [ ] Weather: now and next hours on a face or app (see Feature notes)
 

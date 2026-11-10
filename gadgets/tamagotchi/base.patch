@@ -184,7 +184,7 @@ index 66a02a3..c7ec215 100644
      .display_start = display_start,
      .display_lock = display_lock,
 diff --git a/esp32/components/muse/boards/muse_lcd_bands.c b/esp32/components/muse/boards/muse_lcd_bands.c
-index 52589d2..351b7a8 100644
+index 52589d2..77a10d7 100644
 --- a/esp32/components/muse/boards/muse_lcd_bands.c
 +++ b/esp32/components/muse/boards/muse_lcd_bands.c
 @@ -16,6 +16,7 @@
@@ -327,10 +327,82 @@ index 52589d2..351b7a8 100644
  void muse_lcd_bands_set_te(int gpio)
  {
      s_te_gpio = gpio;
-@@ -517,3 +565,14 @@ void muse_lcd_bands_frame(int x1, int y1, int x2, int y2, int rows, muse_lcd_fil
+@@ -517,3 +565,86 @@ void muse_lcd_bands_frame(int x1, int y1, int x2, int y2, int rows, muse_lcd_fil
      frame_job_t j = { x1, y1, x2, y2, rows, fill, arg };
      muse_lcd_bands_run(send_frame, &j);
  }
++
++typedef struct {
++    int n;
++    const int (*rect)[4];
++    int rows;
++    muse_lcd_fill_fn fill;
++    void *const *args;
++} frames_job_t;
++
++/* On the send task: each rectangle's pieces filled straight into a free DMA
++ * buffer while the one before is on the wire, as send_frame does, with one
++ * wait for the scan for the lot. */
++static void send_frames(void *arg)
++{
++    const frames_job_t *j = arg;
++    xSemaphoreTake(s_chunk_free, portMAX_DELAY);
++    xSemaphoreTake(s_chunk_free, portMAX_DELAY);
++    xSemaphoreGive(s_chunk_free);
++    xSemaphoreGive(s_chunk_free);
++    int top = 1 << 30, bottom = 0;
++    for (int i = 0; i < j->n; i++) {
++        if (j->rect[i][1] < top) top = j->rect[i][1];
++        if (j->rect[i][3] > bottom) bottom = j->rect[i][3];
++    }
++    if (top >= bottom) return;
++    static int64_t avg;
++    if (s_te_on && avg) te_hold(&s_te_video, top, bottom, avg, 15);
++    int64_t fall = 0, p = 0, scan = 0;
++    bool timed = te_now(&fall, &p, &scan);
++    int64_t t_start = esp_timer_get_time();
++    int k = 0;
++    for (int i = 0; i < j->n; i++) {
++        const int *r = j->rect[i];
++        if (r[2] <= r[0] || r[3] <= r[1]) continue;
++        size_t row = (size_t)(r[2] - r[0]) * 2;
++        int rows = j->rows;
++        if ((size_t)rows * row > s_chunk_bytes) rows = (int)(s_chunk_bytes / row) & ~1;
++        if ((size_t)(rows + 2) * row <= s_chunk_bytes && rows < r[3] - r[1]) {
++            rows = (int)(s_chunk_bytes / row) & ~1;   /* a narrow piece: as many rows a buffer as fit */
++        }
++        if (rows < 2) rows = 2;
++        int x1 = r[0] + s_gap_x, x2 = r[2] - 1 + s_gap_x, y1 = r[1] + s_gap_y, y2 = r[3] - 1 + s_gap_y;
++        bool ok = esp_lcd_panel_io_tx_param(s_io, QSPI_CMD(0x2A), (uint8_t[]){ x1 >> 8, x1, x2 >> 8, x2 }, 4) == ESP_OK &&
++                  esp_lcd_panel_io_tx_param(s_io, QSPI_CMD(0x2B), (uint8_t[]){ y1 >> 8, y1, y2 >> 8, y2 }, 4) == ESP_OK;
++        for (int y = r[1]; ok && y < r[3]; y += rows) {
++            int h = r[3] - y < rows ? r[3] - y : rows;
++            xSemaphoreTake(s_chunk_free, portMAX_DELAY);
++            j->fill(s_chunk[k], (int)row, y - r[1], h, j->args[i]);
++            wire_idle(1);
++            if (esp_lcd_panel_io_tx_color(s_io, QSPI_PIXELS(y == r[1] ? 0x2C : 0x3C), s_chunk[k], (size_t)h * row) !=
++                ESP_OK) {
++                xSemaphoreGive(s_chunk_free);
++                ok = false;
++            }
++            k ^= 1;
++        }
++    }
++    xSemaphoreTake(s_chunk_free, portMAX_DELAY);
++    xSemaphoreTake(s_chunk_free, portMAX_DELAY);
++    xSemaphoreGive(s_chunk_free);
++    xSemaphoreGive(s_chunk_free);
++    int64_t w = esp_timer_get_time() - t_start;
++    avg = avg ? (avg * 7 + (w > avg ? 2 * w - avg : w)) / 8 : w;
++    if (timed) te_done(&s_te_video, top, bottom, t_start, w, fall, p, scan);
++}
++
++void muse_lcd_bands_frames(int n, const int (*rect)[4], int rows, muse_lcd_fill_fn fill, void *const *args)
++{
++    if (n <= 0) return;
++    frames_job_t j = { n, rect, rows, fill, args };
++    muse_lcd_bands_run(send_frames, &j);
++}
 +
 +void muse_lcd_bands_te_stats(void)
 +{
@@ -343,7 +415,7 @@ index 52589d2..351b7a8 100644
 +    s_te_video = (te_stats_t){ .what = "video frame" };
 +}
 diff --git a/esp32/components/muse/boards/muse_lcd_bands.h b/esp32/components/muse/boards/muse_lcd_bands.h
-index d8102ef..19cbc5e 100644
+index d8102ef..352c8e9 100644
 --- a/esp32/components/muse/boards/muse_lcd_bands.h
 +++ b/esp32/components/muse/boards/muse_lcd_bands.h
 @@ -68,6 +68,9 @@ void muse_lcd_bands_run(void (*fn)(void *arg), void *arg);
@@ -356,6 +428,14 @@ index d8102ef..19cbc5e 100644
  
  /*
   * Draws the rectangle (x1, y1)-(x2, y2) (end exclusive) without LVGL, in
+@@ -82,3 +85,7 @@ void muse_lcd_bands_set_te(int gpio);
+ void muse_lcd_bands_set_gap(int x, int y);
+ typedef void (*muse_lcd_fill_fn)(uint8_t *dst, int stride, int row, int rows, void *arg);
+ void muse_lcd_bands_frame(int x1, int y1, int x2, int y2, int rows, muse_lcd_fill_fn fill, void *arg);
++/* Several rectangles in one go: one job on the send task and one wait for the
++ * scan for all of them (the glow's rim, ~30 pieces a frame). rect[i] is
++ * {x1, y1, x2, y2}, ends exclusive; fill gets args[i] for rectangle i. */
++void muse_lcd_bands_frames(int n, const int (*rect)[4], int rows, muse_lcd_fill_fn fill, void *const *args);
 diff --git a/esp32/components/muse/idf_component.yml b/esp32/components/muse/idf_component.yml
 index d048e27..b8312d8 100644
 --- a/esp32/components/muse/idf_component.yml
@@ -868,7 +948,7 @@ index a042333..7a80925 100644
  bool muse_console_write(const void *buf, size_t n);
  /* A USB host is reading the port. A UART bridge can't tell: false. */
 diff --git a/esp32/components/muse/muse_input.c b/esp32/components/muse/muse_input.c
-index 7c579bb..b12215e 100644
+index 7c579bb..e3b6f8b 100644
 --- a/esp32/components/muse/muse_input.c
 +++ b/esp32/components/muse/muse_input.c
 @@ -15,15 +15,29 @@
@@ -999,7 +1079,7 @@ index 7c579bb..b12215e 100644
  static bool console_command(char *line, bool whole)
  {
      if (whole && s_console_hook && s_console_hook(line)) {
-@@ -880,6 +943,454 @@ static bool console_command(char *line, bool whole)
+@@ -880,6 +943,467 @@ static bool console_command(char *line, bool whole)
          return true;
      }
  #endif
@@ -1273,6 +1353,19 @@ index 7c579bb..b12215e 100644
 +        fflush(stdout);
 +        return true;
 +    }
++    if (!strncmp(line, "look=", 5)) {
++        /* Bench: look=HOME,GLOW,PALETTE as stored (0 = the theme's, else 1 + the choice). */
++        int h = 0, st = 0, pa = 0;
++        if (sscanf(line + 5, "%d,%d,%d", &h, &st, &pa) >= 2) {
++            muse_board->display_lock(-1);
++            muse_settings_set_home(h);
++            muse_settings_set_glow_style(st);
++            muse_settings_set_glow_palette(pa);
++            muse_ui_theme_changed();
++            muse_board->display_unlock();
++        }
++        return true;
++    }
 +    if (!strncmp(line, "glow.lvgl=", 10)) {
 +        extern volatile bool s_glow_lvgl;
 +        s_glow_lvgl = line[10] == '1';
@@ -1454,7 +1547,7 @@ index 7c579bb..b12215e 100644
      if (!strcmp(line, "status")) {
          size_t cap = 1024;   /* long SSID, host and VM names escaped: past 512 */
          char *json = heap_caps_malloc(cap, MUSE_BIG_CAPS);
-@@ -922,6 +1433,14 @@ static bool console_command(char *line, bool whole)
+@@ -922,6 +1446,14 @@ static bool console_command(char *line, bool whole)
          muse_ui_bench_demo(!strcmp(line, "ui.demo=1"));
          return true;
      }
@@ -2110,7 +2203,7 @@ index da6acf0..93cf1b6 100644
   * an empty ssid forgets every saved network. */
  void muse_settings_set_wifi(const char *ssid, const char *pass);
 diff --git a/esp32/components/muse/muse_settings_ui.c b/esp32/components/muse/muse_settings_ui.c
-index 20c46d3..85e9e54 100644
+index 20c46d3..1837317 100644
 --- a/esp32/components/muse/muse_settings_ui.c
 +++ b/esp32/components/muse/muse_settings_ui.c
 @@ -14,6 +14,11 @@
@@ -2892,8 +2985,8 @@ index 20c46d3..85e9e54 100644
 +    static const char *const HOMES[] = { "Theme", "Classic", "Minimal", "Glow" };
 +    bui_picker(list, HOMES, 4, muse_settings_home(), on_home, NULL);
 +    note(list, "Glow");
-+    static const char *const GLOWS[] = { "Theme", "Flow", "Beam" };
-+    bui_picker(list, GLOWS, 3, muse_settings_glow_style(), on_glow_style, NULL);
++    static const char *const GLOWS[] = { "Theme", "Flow", "Beam", "Comet", "Sweep", "Pulse", "Wave" };
++    bui_picker(list, GLOWS, 7, muse_settings_glow_style(), on_glow_style, NULL);
 +    choice_row(list, muse_font(20), "Theme colours", muse_settings_glow_palette() == 0, on_glow_palette, 0);
 +    for (int i = 0; i < BUI_GLOW_PALETTE_COUNT; i++) {
 +        choice_row(list, muse_font(20), bui_glow_palette_name(i), muse_settings_glow_palette() == i + 1, on_glow_palette, i + 1);
@@ -3045,7 +3138,7 @@ index 79930f4..e210cad 100644
  
  void muse_state_init(void);
 diff --git a/esp32/components/muse/muse_ui.c b/esp32/components/muse/muse_ui.c
-index 2d617ea..89dfd15 100644
+index 2d617ea..afc42b0 100644
 --- a/esp32/components/muse/muse_ui.c
 +++ b/esp32/components/muse/muse_ui.c
 @@ -14,6 +14,24 @@
@@ -4197,9 +4290,9 @@ index 2d617ea..89dfd15 100644
 +#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175
 +#include "boards/muse_lcd_bands.h"
 +/* The glow's rim goes straight to the panel (bui_glow_set_direct). */
-+static void glow_send(int x1, int y1, int x2, int y2, bui_glow_fill_fn fill, void *arg)
++static void glow_send(int n, const int (*rect)[4], bui_glow_fill_fn fill, void *const *args)
 +{
-+    muse_lcd_bands_frame(x1, y1, x2, y2, 16, fill, arg);
++    muse_lcd_bands_frames(n, rect, 16, fill, args);
 +}
 +
 +static bool overlaps_obj(const lv_area_t *a, lv_obj_t *o)

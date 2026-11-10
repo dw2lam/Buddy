@@ -112,7 +112,11 @@ const char *bui_accent_name(int i) { return ACCENTS[pick(i, ACCENT_COUNT)].name;
 uint32_t bui_accent_color(int i) { uint32_t c = ACCENTS[pick(i, ACCENT_COUNT)].color; return c ? c : bui_theme()->tint; }
 uint32_t bui_accent(void) { return bui_accent_color(s_accent); }
 
-const char *bui_glow_style_name(int style) { return style == BUI_GLOW_BEAM ? "Beam" : "Flow"; }
+const char *bui_glow_style_name(int style)
+{
+    static const char *const NAMES[] = { "Flow", "Beam", "Comet", "Sweep", "Pulse", "Wave" };
+    return NAMES[style >= 0 && style < BUI_GLOW_STYLE_COUNT ? style : 0];
+}
 
 const char *bui_glow_palette_name(int palette)
 {

@@ -370,6 +370,11 @@ void muse_lcd_bands_frame(int x1, int y1, int x2, int y2, int rows, muse_lcd_fil
     s_frame_start = 0;
 }
 
+void muse_lcd_bands_frames(int n, const int (*rect)[4], int rows, muse_lcd_fill_fn fill, void *const *args)
+{
+    for (int i = 0; i < n; i++) muse_lcd_bands_frame(rect[i][0], rect[i][1], rect[i][2], rect[i][3], rows, fill, args[i]);
+}
+
 /* ---- what you see ---- */
 
 void sim_display_compose(uint8_t *rgba, bool seen)
