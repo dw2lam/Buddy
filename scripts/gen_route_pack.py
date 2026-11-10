@@ -14,6 +14,7 @@ is inside). Map data (c) OpenStreetMap contributors, ODbL 1.0.
 
 Stages / arguments:
   parse          highway ways + node locations -> work/route_ways.pkl (cached)
+  restrictions   turn restriction relations -> work/restrictions.pkl (cached; run by car/bike)
   car foot bike  build that mode's pack (default: all three)
   preview        render the routes the host test wrote (preview/routes/*.json)
                  over the day map pack -> preview/routes/*.png
@@ -44,14 +45,32 @@ and records, per vertex, the largest min(metres from the tree root, metres to
 the farthest descendant). On the device a vertex is skipped when
 reach * mul + add (header) is below its straight-line distance to BOTH route
 ends. With mul 1.15 / add 1 km no test route and none of 258 random region-wide
-pairs came out worse than plain A*, at 1/16 the expansions.
+pairs came out worse than plain A*, at 1/16 the expansions. With turn restrictions the
+trees grow over the device's search states (a vertex, plus one state per restricted
+arrival at a via vertex), since a detour forced by a ban can use small roads far from
+both ends; a vertex's reach is the largest of its states'.
 
-Pack byte layout (.rpk, version 1, all little-endian, 4096-byte blocks)
------------------------------------------------------------------------
+Turn restrictions (car, bike)
+-----------------------------
+OSM type=restriction relations with restriction=no_left_turn | no_right_turn |
+no_straight_on | no_u_turn | only_left_turn | only_right_turn | only_straight_on |
+only_u_turn, one from way, one via NODE and one to way (stage `restrictions`: osmium
+tags-filter of the full extract -> work/restrictions.pkl). Skipped: via ways, *_on_red,
+restriction:conditional / restriction:<vehicle> / "value @ time" variants, except= naming
+the mode (car: motorcar, motor_vehicle, vehicle; bike: bicycle, vehicle). The via node must
+be a vertex of the mode's graph; the from arc is its arc whose edge's segment at the via node
+belongs to the from way and may be travelled into the via vertex, the to arc likewise for
+the to way, travelled out (each edge keeps the OSM way of its first and last segment). If a
+way passes through the via node, the arc pair whose turn angle best matches the restriction
+is used. A from arc left with no way out at all is dropped (it would be a trap). Counts go
+into the meta JSON (turn_restrictions). Walking has none.
+
+Pack byte layout (.rpk, version 2 with turn restrictions, else 1; little-endian, 4 KB blocks)
+-------------------------------------------------------------------------------------------
 Block 0 holds the 128-byte header (rest zero):
   off size field
   0   4   magic "BRPK"
-  4   2   version = 1
+  4   2   version = 2 (car, bike: turn restrictions), 1 (foot, or --no-restrictions)
   6   2   header_size = 128
   8   1   mode: 0 car, 1 foot, 2 bike
   9   1   block_shift = 12 (4096-byte blocks)
@@ -77,7 +96,8 @@ Block 0 holds the 128-byte header (rest zero):
   84  4   meta_off, 88 4 meta_len             UTF-8 JSON (attribution, counts, ...)
   92  4   file_size
   96  4   f32 reach_mul, 100 4 f32 reach_add  pruning radius = reach * mul + add
-  104 24  reserved 0
+  104 4   restr_off, 108 4 restr_count       v2: turn restriction section (v1: 0)
+  112 16  reserved 0
 
 Coordinates are i32 in 1e-5 degree units everywhere (about 1.1 m).
 
@@ -88,7 +108,10 @@ Graph blocks (block graph_block0 + k, k = 0 .. graph_blocks-1), 4096 bytes each:
   arc[narcs], 16 B:     u32 target   bits 0-23 vertex id of the other end,
                                      bits 24-31 that vertex's reach code (so
                                      pruning never reads the target's block)
-                        u32 edge     file offset of the edge record
+                        u32 edge     file offset of the edge record (4-byte aligned);
+                                     v2: bit 0 set = arriving at the target over
+                                     this edge is restricted there (the device masks
+                                     the low 2 bits off)
                         u16 weight   in weight units (>= 1)
                         i16 dlat, i16 dlon   target minus this vertex, 1e-5 deg
                                      (lets A* compute the target's heuristic
@@ -116,6 +139,12 @@ Edge records (4-byte aligned, ordered along a Hilbert curve by midpoint):
   u16 npts                >= 2
   i32 lat0, i32 lon0      first point (= vertex a)
   i16 dlat, i16 dlon      x (npts - 1): deltas to the previous point; last = vertex b
+
+Turn restrictions (v2), restr_count x 8 B at restr_off (after the grid list, before the meta),
+sorted by via id, then from arc:
+  u32 via vertex id, u8 from_arc, u8 to_arc (arc indices at the via vertex),
+  u8 kind (0 = no: this turn is banned, 1 = only: every other turn from from_arc is banned),
+  u8 0
 
 Snap grid: cell (r, c) lists, in grid_list[cell_start[i] .. cell_start[i+1]), the
 edges whose polyline passes through that cell (bbox of each polyline step).
@@ -222,9 +251,10 @@ def hilbert_ll(lat, lon):
 
 # ---------------------------------------------------------------- parse
 
-def stage_parse(args):
+def stage_parse(args, again=False):
+    """again: re-read highways.osm.pbf (the cache predates a field) without re-filtering it."""
     out = P('work', 'route_ways.pkl')
-    if os.path.exists(out) and not args.force:
+    if os.path.exists(out) and not args.force and not again:
         log('parse: cached', out)
         return
     import osmium
@@ -236,7 +266,7 @@ def stage_parse(args):
         subprocess.run(['osmium', 'tags-filter', flt, 'w/highway', '-o', src, '--overwrite'], check=True)
     s, w, n, e = BBOX
     ids, lats, lons = array('q'), array('d'), array('d')
-    offs = array('q', [0])
+    offs, wids = array('q', [0]), array('q')
     tags = []
     synth = -1
     t0 = time.time()
@@ -275,14 +305,167 @@ def stage_parse(args):
             lons.append(lo)
             prev = (la, lo)
         offs.append(len(ids))
+        wids.append(o.id)
         tags.append({k: v for k, v in t if k in KEEP_TAGS})
     log(f'parse: {n_way} highway ways read, {len(tags)} kept, {len(ids)} nodes, {n_skip} broken, '
         f'{-synth - 1} interpolated, {time.time() - t0:.0f}s')
     with open(out + '.tmp', 'wb') as f:
         pickle.dump({'ids': np.frombuffer(ids, np.int64), 'lat': np.frombuffer(lats, np.float64),
                      'lon': np.frombuffer(lons, np.float64), 'off': np.frombuffer(offs, np.int64),
-                     'tags': tags}, f, protocol=5)
+                     'wid': np.frombuffer(wids, np.int64), 'tags': tags}, f, protocol=5)
     os.replace(out + '.tmp', out)
+
+
+# ---------------------------------------------------------------- turn restrictions
+
+RESTR_KINDS = {'no_left_turn': 0, 'no_right_turn': 0, 'no_straight_on': 0, 'no_u_turn': 0,
+               'only_left_turn': 1, 'only_right_turn': 1, 'only_straight_on': 1, 'only_u_turn': 1}
+# expected turn angle per restriction (256 units per turn, + = right): picks the arcs when the
+# from or to way passes through the via node instead of ending there
+RESTR_ANGLE = {'left_turn': -64, 'right_turn': 64, 'straight_on': 0, 'u_turn': 128}
+RESTR_EXCEPT = {'car': {'motorcar', 'motor_vehicle', 'vehicle'}, 'bike': {'bicycle', 'vehicle'}}
+
+
+def stage_restrictions(args):
+    """OSM type=restriction relations -> work/restrictions.pkl (cached): one tuple per relation
+    (relation id, restriction value, except value, from way, via node or None, to way, via way?).
+    Only member ids are needed, so the relations are filtered out of the full extract."""
+    out = P('work', 'restrictions.pkl')
+    if os.path.exists(out) and not args.force:
+        return
+    import osmium
+    src, flt = P('src', 'ontario-latest.osm.pbf'), P('work', 'restrictions.osm.pbf')
+    if not os.path.exists(flt) or args.force:
+        if not os.path.exists(src):
+            sys.exit(f'missing {src}')
+        subprocess.run(['osmium', 'tags-filter', src, 'r/type=restriction', '-R', '-o', flt, '--overwrite'], check=True)
+    rows = []
+    for o in osmium.FileProcessor(flt):
+        if not o.is_relation():
+            continue
+        fr, to, vn, vw = [], [], [], []
+        for m in o.members:
+            if m.role == 'from' and m.type == 'w':
+                fr.append(m.ref)
+            elif m.role == 'to' and m.type == 'w':
+                to.append(m.ref)
+            elif m.role == 'via':
+                (vn if m.type == 'n' else vw).append(m.ref)
+        rows.append((o.id, o.tags.get('restriction'), o.tags.get('except', ''),
+                     fr[0] if len(fr) == 1 else None, vn[0] if len(vn) == 1 and not vw else None,
+                     to[0] if len(to) == 1 else None, bool(vw)))
+    with open(out + '.tmp', 'wb') as f:
+        pickle.dump(rows, f, protocol=5)
+    os.replace(out + '.tmp', out)
+    log(f'restrictions: {len(rows)} relations -> {out}')
+
+
+def resolve_restrictions(mode, R, way_ids, vk, a_src, a_edge, a_side, a_out, a_in, a_brg, e_wend):
+    """Node-via restrictions -> {(via vertex, from arc): (set of (to arc, kind), allowed out arcs)}.
+    Arcs are numbered as built (arc j < ne: edge j at its a end, else edge j - ne at its b end).
+    The from arc is the via vertex's arc along the edge whose segment at the via node belongs to
+    the from way and that may be travelled INTO the via vertex; the to arc likewise for the to
+    way, travelled out of it."""
+    stats = {'relations_in_area': 0, 'used': {}, 'dropped': {}, 'picked_by_angle': 0}
+
+    def drop(why, n=1):
+        stats['dropped'][why] = stats['dropped'].get(why, 0) + n
+    wanted = []
+    for rid, kind, exc, fr, via, to, via_way in R:
+        if via_way or via is not None:
+            wanted.append((rid, kind, exc, fr, via, to, via_way))
+    vias = np.asarray([w[4] if w[4] is not None else -1 for w in wanted], np.int64)
+    # in the pack's area: the via node is a node of a parsed way (via ways: the from way is parsed)
+    in_area = np.isin(vias, way_ids['nodes'])
+    in_area |= np.asarray([w[6] and w[3] in way_ids['ways'] for w in wanted])
+    vpos = np.clip(np.searchsorted(vk, vias), 0, len(vk) - 1)
+    is_vertex = vk[vpos] == vias
+    a_ord = np.argsort(a_src, kind='stable')
+    a_first = np.searchsorted(a_src[a_ord], np.arange(len(vk) + 1))
+    arcs_at = lambda v: a_ord[a_first[v]:a_first[v + 1]].tolist()
+    recs = {}
+    exc_skip = RESTR_EXCEPT.get(mode, set())
+    for i, (rid, kind, exc, fr, via, to, via_way) in enumerate(wanted):
+        if not in_area[i]:
+            continue
+        stats['relations_in_area'] += 1
+        if kind not in RESTR_KINDS:
+            drop('not a plain restriction (conditional, on_red, other)')
+            continue
+        if via_way:
+            drop('via way')
+            continue
+        if exc_skip & {x.strip() for x in exc.split(';')}:
+            drop('except this mode')
+            continue
+        if fr is None or to is None:
+            drop('not one from + one to way')
+            continue
+        if not is_vertex[i]:
+            drop('via node not a junction of this graph')
+            continue
+        v = int(vpos[i])
+        J = arcs_at(v)
+        F = [j for j in J if a_in[j] and e_wend[a_edge[j], a_side[j]] == fr]
+        T = [j for j in J if a_out[j] and e_wend[a_edge[j], a_side[j]] == to]
+        uturn = kind.endswith('u_turn')
+        pairs = [(f, t) for f in F for t in T if f != t or uturn]
+        if not pairs:
+            drop('from/to way not at the via node in this mode')
+            continue
+        if len(pairs) > 1:
+            want = RESTR_ANGLE[kind.split('_', 1)[1]]
+
+            def miss(p):
+                ang = (int(a_brg[p[1]]) - int(a_brg[p[0]]) - 128) & 255     # leave - arrive heading
+                return abs(((ang - want + 128) & 255) - 128)
+            best = min(miss(p) for p in pairs)
+            pairs = [p for p in pairs if miss(p) == best]
+            if not (uturn and kind.startswith('no_')):
+                pairs = pairs[:1]
+            stats['picked_by_angle'] += 1
+        for f, t in pairs:
+            recs.setdefault((v, f), set()).add((t, RESTR_KINDS[kind]))
+        stats['used'][kind] = stats['used'].get(kind, 0) + 1
+    # a from arc whose every way out is banned would be a trap the search cannot leave: drop it
+    out = {}
+    for (v, f), rs in recs.items():
+        outs = {j for j in arcs_at(v) if a_out[j]}
+        only = {t for t, k in rs if k == 1}
+        allowed = (only & outs if only else outs) - {t for t, k in rs if k == 0}
+        if allowed:
+            out[(v, f)] = (rs, allowed)
+        else:
+            drop('would leave no way out', len(rs))
+    stats['records'] = sum(len(rs) for rs, _ in out.values())
+    stats['from_arcs'] = len(out)
+    return out, stats
+
+
+def restricted_state_graph(nv, ne, rr, a_src, a_dst, a_out):
+    """The graph the device searches when restrictions apply: one state per vertex plus one per
+    restricted (via vertex, from arc). Returns (n states, state -> vertex, per transition: source
+    state, target state, arc). A transition over arc j (u -> w) leaves u's plain state and every
+    tagged state of u that allows j; it enters w's tagged state when arriving over the other end
+    of j's edge is restricted there, else w's plain state."""
+    keys = sorted(rr)
+    tag_of_arc = np.full(2 * ne, -1, np.int64)
+    for i, (v, f) in enumerate(keys):
+        tag_of_arc[f] = nv + i
+    arr = np.arange(2 * ne)
+    tgt_tag = tag_of_arc[np.where(arr < ne, arr + ne, arr - ne)]
+    target = np.where(tgt_tag >= 0, tgt_tag, a_dst)
+    j_out = np.nonzero(a_out)[0]
+    s, d, j = [a_src[j_out]], [target[j_out]], [j_out]
+    xs, xd, xj = [], [], []
+    for i, (v, f) in enumerate(keys):
+        for jj in sorted(rr[(v, f)][1]):
+            xs.append(nv + i)
+            xd.append(int(target[jj]))
+            xj.append(jj)
+    s.append(np.asarray(xs, np.int64)); d.append(np.asarray(xd, np.int64)); j.append(np.asarray(xj, np.int64))
+    st_v = np.concatenate([np.arange(nv), np.asarray([v for v, _ in keys], np.int64)])
+    return nv + len(keys), st_v, np.concatenate(s), np.concatenate(d), np.concatenate(j)
 
 
 # ---------------------------------------------------------------- mode rules
@@ -661,6 +844,10 @@ def build_graph(mode, W):
     e_bwd = np.where(e_rev, way_fwd[e_way], way_bwd[e_way])
     ukey, vkey = nid[cpos[ea]], nid[cpos[eb]]
     ne0 = len(ea)
+    # OSM way of the first and the last segment (a contracted edge can span several ways; the
+    # step into a point belongs to that point's way), for turn restrictions at the end vertices
+    wid_sel = W['wid'][sel]
+    e_wend = np.stack([wid_sel[way_of[cpos[ea + 1]]], wid_sel[way_of[cpos[eb]]]], axis=1)
 
     # largest strongly connected component (directed by the mode's oneway rules), so every
     # snapped edge can be both reached and left
@@ -679,14 +866,14 @@ def build_graph(mode, W):
     G = dict(mode=mode, strings=strings, key_list=key_list, cpos=cpos, ccum=ccum,
              plat=plat, plon=plon, nid=nid,
              ea=ea[sel_e], eb=eb[sel_e], e_len=e_len[sel_e], e_w=e_w[sel_e], e_way=e_way[sel_e],
-             e_fwd=e_fwd[sel_e], e_bwd=e_bwd[sel_e], way_key=way_key, way_cost=way_cost, nways=len(sel),
+             e_fwd=e_fwd[sel_e], e_bwd=e_bwd[sel_e], e_wend=e_wend[sel_e], way_key=way_key, way_cost=way_cost, nways=len(sel),
              n_islands=n_drop_v)
     return G
 
 
 # ---------------------------------------------------------------- pack writer
 
-HDR = struct.Struct('<4sHHBBBBffIIIIIIIIIIiiHHHHffIIIff24x')
+HDR = struct.Struct('<4sHHBBBBffIIIIIIIIIIiiHHHHffIIIffII16x')
 assert HDR.size == 128, HDR.size
 VREC = np.dtype([('lat', '<i4'), ('lon', '<i4'), ('first', '<u2'), ('n', 'u1'), ('lvl', 'u1')])
 AREC = np.dtype([('t', '<u4'), ('e', '<u4'), ('w', '<u2'), ('dlat', '<i2'), ('dlon', '<i2'), ('info', 'u1'),
@@ -709,30 +896,30 @@ def reach_of_code(k):
     return np.where(k == 0, 0.0, np.where(k == 255, np.inf, REACH_BASE * REACH_GROWTH ** (k - 1.0)))
 
 
-def compute_reach(nv, eu, ev, efw, ebw, wt, elen, hil, nsrc, threads):
+def compute_reach(nv, nstates, st_v, s, d, w, ln, hil, nsrc, threads):
     """Sampled vertex reach in metres (scripts/route_reach.c): nsrc Dijkstra trees from sources
-    spread along the Hilbert order, i.e. evenly over the vertices (denser where roads are)."""
+    spread along the Hilbert order, i.e. evenly over the vertices (denser where roads are).
+    The graph is over search states (state i < nv = vertex i; the rest are the per-arc states
+    turn restrictions add, st_v = their vertex); a vertex's reach is the largest of its states'."""
     exe = P('work', 'route_reach')
     srcc = os.path.join(HERE, 'route_reach.c')
     if not os.path.exists(exe) or os.path.getmtime(exe) < os.path.getmtime(srcc):
         subprocess.run(['cc', '-O2', '-o', exe, srcc, '-lpthread'], check=True)
-    fw, bw = efw.astype(bool), ebw.astype(bool)
-    s = np.concatenate([eu[fw], ev[bw]]).astype('<u4')
-    d = np.concatenate([ev[fw], eu[bw]]).astype('<u4')
-    w = np.concatenate([wt[fw], wt[bw]]).astype('<u4')
-    ln = np.concatenate([elen[fw], elen[bw]]).astype('<f4')
+    s, d, w, ln = s.astype('<u4'), d.astype('<u4'), w.astype('<u4'), ln.astype('<f4')
     order = np.argsort(hil, kind='stable')
     src = order[np.linspace(0, nv - 1, min(nsrc, nv)).astype(np.int64)].astype('<u4')
     gfile, rfile = P('work', 'reach_graph.bin'), P('work', 'reach.f32')
     with open(gfile, 'wb') as f:
-        f.write(struct.pack('<II', nv, len(s)))
+        f.write(struct.pack('<II', nstates, len(s)))
         for a in (s, d, w, ln):
             f.write(a.tobytes())
         f.write(struct.pack('<I', len(src)))
         f.write(src.tobytes())
     t0 = time.time()
     subprocess.run([exe, gfile, rfile, str(threads)], check=True, stderr=subprocess.DEVNULL)
-    reach = np.fromfile(rfile, '<f4').astype(np.float64)
+    rs = np.fromfile(rfile, '<f4').astype(np.float64)
+    reach = np.zeros(nv)
+    np.maximum.at(reach, st_v, rs)
     os.remove(gfile)
     log(f'reach: {len(src)} trees in {time.time() - t0:.0f}s; vertices with reach >= 1/5/25/100 km: '
         f'{(reach >= 1000).sum()}/{(reach >= 5000).sum()}/{(reach >= 25000).sum()}/{(reach >= 100000).sum()}')
@@ -768,9 +955,35 @@ def write_pack(G, path):
     vlat5 = np.round(plat[vpos] * 1e5).astype(np.int64)
     vlon5 = np.round(plon[vpos] * 1e5).astype(np.int64)
     efw, ebw = G['e_fwd'].astype(np.int64), G['e_bwd'].astype(np.int64)
+
+    # bearings ~15 m out from each end
+    fa = np.clip(np.searchsorted(ccum, ccum[ea] + 15.0), ea + 1, eb)
+    fb = np.clip(np.searchsorted(ccum, ccum[eb] - 15.0, side='right') - 1, ea, eb - 1)
+    brg_a = bearing_u8(plat[cpos[ea]], plon[cpos[ea]], plat[cpos[fa]], plon[cpos[fa]])
+    brg_b = bearing_u8(plat[cpos[eb]], plon[cpos[eb]], plat[cpos[fb]], plon[cpos[fb]])
+
+    # arcs: one per edge end (arc j < ne: edge j at its a end, else edge j - ne at its b end)
+    a_src = np.concatenate([eu, ev])
+    a_dst = np.concatenate([ev, eu])
+    a_edge = np.concatenate([np.arange(ne), np.arange(ne)])
+    a_out = np.concatenate([efw, ebw])
+    a_in = np.concatenate([ebw, efw])
+    a_brg = np.concatenate([brg_a, brg_b])
+    a_side = np.concatenate([np.zeros(ne, np.int64), np.ones(ne, np.int64)])
+
+    # turn restrictions (car, bike), on these arc numbers
+    rr, rstats = {}, None
+    if G.get('restrictions') is not None:
+        rr, rstats = resolve_restrictions(mode, G['restrictions'], G['area_ids'], vk, a_src, a_edge, a_side,
+                                          a_out, a_in, a_brg, G['e_wend'])
+        log(f'{mode}: restrictions {json.dumps(rstats)}')
+
     if G['reach_sources'] > 0:
-        reach = compute_reach(nv, eu, ev, efw, ebw, wt, G['e_len'], hilbert_ll(plat[vpos], plon[vpos]),
-                              G['reach_sources'], G['threads'])
+        # on the graph the device searches: restrictions can force detours onto small roads, so
+        # reach is computed with them (one extra state per restricted arrival)
+        nst, st_v, ts, td, tj = restricted_state_graph(nv, ne, rr, a_src, a_dst, a_out)
+        reach = compute_reach(nv, nst, st_v, ts, td, wt[a_edge[tj]], G['e_len'][a_edge[tj]],
+                              hilbert_ll(plat[vpos], plon[vpos]), G['reach_sources'], G['threads'])
         vcode = reach_code(reach)
         rq = reach_of_code(vcode)
         vband = np.select([rq >= REACH_BANDS[0], rq >= REACH_BANDS[1], rq >= REACH_BANDS[2]], [0, 1, 2], 3)
@@ -780,22 +993,11 @@ def write_pack(G, path):
         vband = np.zeros(nv, np.int64)
     vorder = np.lexsort((hilbert_ll(plat[vpos], plon[vpos]), vband))
 
-    # bearings ~15 m out from each end
-    fa = np.clip(np.searchsorted(ccum, ccum[ea] + 15.0), ea + 1, eb)
-    fb = np.clip(np.searchsorted(ccum, ccum[eb] - 15.0, side='right') - 1, ea, eb - 1)
-    brg_a = bearing_u8(plat[cpos[ea]], plon[cpos[ea]], plat[cpos[fa]], plon[cpos[fa]])
-    brg_b = bearing_u8(plat[cpos[eb]], plon[cpos[eb]], plat[cpos[fb]], plon[cpos[fb]])
-
-    # arcs: one per edge end
-    a_src = np.concatenate([eu, ev])
-    a_dst = np.concatenate([ev, eu])
-    a_edge = np.concatenate([np.arange(ne), np.arange(ne)])
-    a_out = np.concatenate([efw, ebw])
-    a_in = np.concatenate([ebw, efw])
-    a_brg = np.concatenate([brg_a, brg_b])
     rank = np.empty(nv, np.int64)
     rank[vorder] = np.arange(nv)
     a_ord = np.lexsort((-vcode[a_dst], rank[a_src]))
+    a_pos = np.empty(len(a_ord), np.int64)              # built arc number -> position in the pack
+    a_pos[a_ord] = np.arange(len(a_ord))
     a_src, a_dst, a_edge, a_out, a_in, a_brg = (x[a_ord] for x in (a_src, a_dst, a_edge, a_out, a_in, a_brg))
     vdeg = np.bincount(a_src, minlength=nv)
     assert vdeg.max() < 256
@@ -818,6 +1020,21 @@ def write_pack(G, path):
     assert nblocks < 65536, 'vertex ids are 24-bit (16-bit block + 8-bit slot)'
     vid = np.empty(nv, np.int64)
     vid[vorder] = (blk << 8) | slot
+
+    # restriction records with arc indices at the via vertex, and the flag on the arc at the far
+    # end of each from arc's edge (arriving over it needs a per-arc search state)
+    a_flag = np.zeros(len(a_src), np.int64)
+    restr = []
+    if rr:
+        arc_first_v = np.zeros(nv, np.int64)
+        arc_first_v[vorder] = np.concatenate([[0], np.cumsum(vdeg[vorder])[:-1]])
+        for (v, f), (rs, _) in rr.items():
+            idx = lambda j: int(a_pos[j] - arc_first_v[v])
+            for t, k in rs:
+                restr.append((int(vid[v]), idx(f), idx(t), k))
+            a_flag[a_pos[f + ne if f < ne else f - ne]] = 1
+        restr.sort()
+        assert all(0 <= x[1] < 255 and 0 <= x[2] < 255 for x in restr)
 
     # edge records, Hilbert order by midpoint
     mid = (ea + eb) // 2
@@ -856,7 +1073,7 @@ def write_pack(G, path):
     va['n'], va['lvl'] = vdeg[vs], vcode[vs]
     arc = np.zeros(len(a_src), AREC)
     arc['t'] = vid[a_dst] | (vcode[a_dst] << 24)
-    arc['e'] = eoff[a_edge]
+    arc['e'] = eoff[a_edge] | a_flag         # offsets are 4-byte aligned; bit 0 = arrival is restricted
     arc['w'] = wt[a_edge]
     arc['dlat'] = vlat5[a_dst] - vlat5[a_src]
     arc['dlon'] = vlon5[a_dst] - vlon5[a_src]
@@ -918,7 +1135,16 @@ def write_pack(G, path):
     cstart = np.searchsorted(pc, np.arange(ncell + 1)).astype('<u4')
     grid_off = (strings_off + len(sbuf) + 3) & ~3
     grid_list_off = grid_off + 4 * (ncell + 1)
-    meta_off = grid_list_off + 4 * len(lst)
+    restr_off = grid_list_off + 4 * len(lst)
+    rbuf = np.zeros(len(restr), np.dtype([('via', '<u4'), ('f', 'u1'), ('t', 'u1'), ('k', 'u1'), ('z', 'u1')]))
+    if restr:
+        ra = np.asarray(restr, np.int64)
+        rbuf['via'], rbuf['f'], rbuf['t'], rbuf['k'] = ra[:, 0], ra[:, 1], ra[:, 2], ra[:, 3]
+        assert (np.diff(ra[:, 0]) >= 0).all()
+    meta_off = restr_off + rbuf.nbytes
+    version = 2 if restr else 1
+    if not restr:
+        restr_off = 0
 
     if mode == 'car':
         vmax = 36.0 / G['way_cost'].min()               # km/h of the fastest way
@@ -938,14 +1164,15 @@ def write_pack(G, path):
                                          for i in range(len(CLASSES)) if cls_hist[i]},
         'h_scale': h_scale, 'reach': dict(zip(('base_m', 'growth', 'mul', 'add_m'), rb)),
         'reach_sources': G['reach_sources'] if reach is not None else 0,
+        **({'turn_restrictions': rstats} if rstats is not None else {}),
         'generator': 'scripts/gen_route_pack.py', 'created': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
     }, separators=(',', ':'), ensure_ascii=False).encode()
     file_size = meta_off + len(meta)
     assert file_size < 2 ** 32
-    hdr = HDR.pack(b'BRPK', 1, 128, MODE_ID[mode], 12, unit, 0, h_scale, speed, 1, nblocks, nv, ne,
+    hdr = HDR.pack(b'BRPK', version, 128, MODE_ID[mode], 12, unit, 0, h_scale, speed, 1, nblocks, nv, ne,
                    edges_off, edges_len, strings_off, len(sbuf), grid_off, grid_list_off, glat0, glon0,
                    GRID_DLAT, GRID_DLON, rows, cols, rb[0], rb[1], meta_off, len(meta), file_size,
-                   rb[2], rb[3])
+                   rb[2], rb[3], restr_off, len(restr))
     tmp = path + '.tmp'
     with open(tmp, 'wb') as f:
         f.write(hdr + bytes(BLOCK - len(hdr)))
@@ -957,6 +1184,7 @@ def write_pack(G, path):
         f.write(bytes(grid_off - f.tell()))
         f.write(cstart.tobytes())
         f.write(lst.astype('<u4').tobytes())
+        f.write(rbuf.tobytes())
         assert f.tell() == meta_off
         f.write(meta)
     os.replace(tmp, path)
@@ -970,7 +1198,8 @@ def write_pack(G, path):
                  band_vertices=[int((vband == i).sum()) for i in range(4)],
                  edges_mb=round(edges_len / 1e6, 1), strings_kb=round(len(sbuf) / 1e3), names=len(G['strings'].ids),
                  grid=f'{rows}x{cols}', grid_mb=round((meta_off - grid_off) / 1e6, 1),
-                 shape_pts=int(enpts.sum()), file_mb=round(file_size / 1e6, 1), islands_dropped=G['n_islands'])
+                 shape_pts=int(enpts.sum()), file_mb=round(file_size / 1e6, 1), islands_dropped=G['n_islands'],
+                 version=version, restriction_records=len(restr))
     print(json.dumps(stats))
     return stats
 
@@ -1059,14 +1288,15 @@ def stage_preview(args):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('stages', nargs='*', default=['all'], help='all | parse | car | foot | bike | preview')
+    ap.add_argument('stages', nargs='*', default=['all'], help='all | parse | restrictions | car | foot | bike | preview')
     ap.add_argument('--force', action='store_true', help='redo the cached parse')
     ap.add_argument('--reach-sources', type=int, default=12000,
                     help='shortest-path trees sampled for reach (0 = no reach data, plain A* on the device)')
+    ap.add_argument('--no-restrictions', action='store_true', help='write version 1 packs without turn restrictions')
     ap.add_argument('--threads', type=int, default=max(1, (os.cpu_count() or 4) - 1))
     args = ap.parse_args()
     stages = ['parse', *MODES] if args.stages == ['all'] else args.stages
-    W = None
+    W = R = None
     allstats = []
     for s in stages:
         if s == 'parse':
@@ -1076,11 +1306,25 @@ def main():
                 stage_parse(args)
                 with open(P('work', 'route_ways.pkl'), 'rb') as f:
                     W = pickle.load(f)
+                if 'wid' not in W:                      # cache from before way ids were kept
+                    log('parse: cache has no way ids, parsing again')
+                    stage_parse(args, again=True)
+                    with open(P('work', 'route_ways.pkl'), 'rb') as f:
+                        W = pickle.load(f)
             os.makedirs(P('out'), exist_ok=True)
             G = build_graph(s, W)
             G['reach_sources'], G['threads'] = args.reach_sources, args.threads
+            if s in RESTR_EXCEPT and not args.no_restrictions:      # car, bike (walking has none)
+                if R is None:
+                    stage_restrictions(args)
+                    with open(P('work', 'restrictions.pkl'), 'rb') as f:
+                        R = pickle.load(f)
+                G['restrictions'] = R
+                G['area_ids'] = {'nodes': W['ids'], 'ways': set(W['wid'].tolist())}
             allstats.append(write_pack(G, P('out', f'{NAME}-{s}.rpk')))
             del G
+        elif s == 'restrictions':
+            stage_restrictions(args)
         elif s == 'preview':
             stage_preview(args)
         else:

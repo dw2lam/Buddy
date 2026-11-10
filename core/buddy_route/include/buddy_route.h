@@ -17,8 +17,9 @@
  *   - the block cache: cache_blocks x (4096 + 10) bytes; 64 is the knee (10
  *     region-wide car routes: 16 blocks 17.3k reads, 32 6.6k, 64 3.1k, 128 2.5k)
  *   - the search tables: ~29.3 bytes per search node (the rest of the arena)
- * Measured peak search nodes: 8.3k London -> Toronto, 10.9k over 258 random
- * region-wide car routes, 4.4k for a 3 km walk downtown. So 64 blocks + 16k
+ * Measured peak search nodes: 8.7k London -> Toronto, 12.1k over 247 random
+ * region-wide car routes (with turn restrictions; 11.5k without), 4.4k for a 3 km walk
+ * downtown. So 64 blocks + 16k
  * nodes (buddy_route_mem_size(64, 16000), ~740 KB) is enough; a 1 MB arena
  * gives ~26k nodes of headroom. Stack use is under 1 KB; internal RAM is not
  * touched. Results go into caller-owned point / step arrays.
@@ -33,10 +34,22 @@
  * county roads) are searched. London -> Toronto (195 km) settles ~8,000
  * vertices instead of ~116,000 and reads ~440 blocks. Sampled reach can be too
  * small, so a route may in principle be slightly slower than the optimum (none
- * of the test routes nor 258 random car routes is; 2 of 160 random bike routes
- * are, by <= 2%); if the pruned search finds
- * nothing it is redone unpruned. Not modelled: turn restrictions, turn costs,
- * traffic, elevation.
+ * of the test routes is; 1 of 247 random region-wide car routes is, by 0.5%; 2 of
+ * 160 random bike routes were, by <= 2%); if the pruned search finds nothing it is
+ * redone unpruned.
+ *
+ * Turn restrictions (pack version 2: car and bike; OSM no_* / only_* relations with a via
+ * node): the search is edge-based only where they apply. Arriving at a via vertex over a
+ * restricted arc gives that vertex a separate search state for that arc, whose expansion
+ * skips the banned turns; every other vertex stays one state. Entering the destination edge
+ * and leaving the start edge honour them too; the pack's reach is computed with them. A
+ * detour around a banned turn could be a U-turn straight back to the vertex just left; that
+ * costs a penalty (60 s car, 100 m foot/bike), so going around the block usually wins and
+ * a U-turn ("Make a U-turn") is left for when it saves more than that. Not modelled:
+ * restrictions with a via way or a time condition. Version 1 packs (foot, and older car/bike
+ * packs) still load and route exactly as before. A route through restricted junctions reads
+ * a few more blocks (the restriction section, and a target's block per restricted arrival).
+ * Not modelled: turn costs (other than that U-turn penalty), traffic, elevation.
  *
  * Not thread-safe: one handle, one caller at a time. Open one handle per pack.
  */
@@ -52,7 +65,7 @@ typedef enum {
 typedef enum {
     BUDDY_ROUTE_OK = 0,
     BUDDY_ROUTE_ERR_IO = -1,        /* open/read failed */
-    BUDDY_ROUTE_ERR_FORMAT = -2,    /* not a BRPK v1 pack, or a corrupt block */
+    BUDDY_ROUTE_ERR_FORMAT = -2,    /* not a BRPK v1/v2 pack, or a corrupt block */
     BUDDY_ROUTE_ERR_NOMEM = -3,     /* arena too small for the requested cache */
     BUDDY_ROUTE_ERR_NOT_FOUND = -4, /* snap: no road within max_dist_m */
     BUDDY_ROUTE_ERR_NO_ROUTE = -5,  /* the ends are not connected for this mode */

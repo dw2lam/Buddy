@@ -336,7 +336,9 @@ sh core/buddy_route/test/run.sh                         # routes + checks -> pre
 
 | | car | foot | bike |
 |---|---|---|---|
-| file | 41.5 MB | 139.2 MB | 77.8 MB |
+| file | 41.6 MB | 139.2 MB | 77.8 MB |
+| pack version | 2 | 1 | 2 |
+| turn restriction records (from arcs) | 5,823 (5,635) | none | 5,684 (5,529) |
 | OSM ways used | 304,349 | 798,922 | 498,163 |
 | vertices (junctions, after degree-2 contraction) | 299,023 | 1,067,800 | 626,355 |
 | edges (each stored as an arc at both ends) | 411,576 | 1,557,347 | 828,904 |
@@ -369,14 +371,33 @@ Mode rules:
   bicycle=designated 0.8, road with cycleway=track 0.85-0.9, cycleway=lane 0.9-1.05,
   residential 1.0, tertiary 1.15, secondary 1.5, primary 1.8 (without infrastructure),
   unpaved x1.25. Edges on cycle infrastructure carry a flag (the result reports metres on it).
+- **turn restrictions (car, bike):** OSM `type=restriction` relations (stage `restrictions`:
+  `osmium tags-filter` of the full extract, cached in `work/restrictions.pkl`) with
+  `restriction=` no_left_turn, no_right_turn, no_straight_on, no_u_turn or only_left_turn,
+  only_right_turn, only_straight_on, only_u_turn, one `from` way, one `via` node, one `to` way.
+  Skipped: via ways, `*_on_red`, `restriction:conditional` / `restriction:<vehicle>` / `value @
+  (time)`, and `except=` naming the mode (car: motorcar, motor_vehicle, vehicle; bike: bicycle,
+  vehicle). The via node has to be a vertex of the mode's graph; the from arc is the via
+  vertex's arc whose edge's segment at the node belongs to the from way (and may be driven
+  into the vertex), the to arc likewise for the to way (driven out). Every edge keeps the
+  OSM way of its first and last segment for this. If a way passes through the via node, the
+  arc pair whose turn angle best fits the restriction is used (1 bike case). A from arc left
+  with no way out at all is dropped as a trap. Car, of 9,322 relations whose via node is in
+  the data: 5,841 used (3,054 no_left_turn, 1,418 no_right_turn, 965 no_u_turn, 99
+  no_straight_on, 147 only_straight_on, 106 only_right_turn, 52 only_left_turn); dropped
+  1,276 via-way, 1,118 conditional/on_red/other, 761 via node not a junction of the car
+  graph, 211 from/to way not usable at the node (not a car way, wrong oneway), 113 not one
+  from + one to, 2 except motorcar, 16 records that would trap. Bike: 5,697 used (59 skipped
+  for except=bicycle). Counts per pack are in its meta JSON (`turn_restrictions`). Foot has
+  none (stays version 1).
 
-### 6.2 Byte layout (`.rpk`, version 1, little-endian, 4096-byte blocks)
+### 6.2 Byte layout (`.rpk`, version 2 with turn restrictions, else 1; little-endian, 4096-byte blocks)
 
 Coordinates are i32 in 1e-5 degree units everywhere (about 1.1 m).
 
 ```
 block 0: header (128 B, rest zero)
-  0   4  magic "BRPK"            4  2  version = 1          6  2  header_size = 128
+  0   4  magic "BRPK"            4  2  version = 2 (car, bike), 1 (foot)   6  2  header_size = 128
   8   1  mode 0 car 1 foot 2 bike                           9  1  block_shift = 12
   10  1  weight_unit: 0 = 0.1 s (car), 1 = metres x factor (foot, bike)
   11  1  reserved
@@ -396,14 +417,17 @@ block 0: header (128 B, rest zero)
   84  4  meta_off                   88  4  meta_len           (UTF-8 JSON)
   92  4  file_size
   96  4  f32 reach_mul (1.15)      100  4  f32 reach_add (1000 m)
-  104 24 reserved
+  104 4  restr_off (v2)           108 4  restr_count (v2)    (v1: reserved 0)
+  112 16 reserved
 
 graph block k (file block graph_block0 + k), 4096 B:
   u16 nverts, u16 narcs, u32 reserved
   vertex x nverts, 12 B:  i32 lat, i32 lon, u16 first_arc (index into this block's
                           arcs), u8 narcs, u8 reach code
   arc x narcs, 16 B:      u32 target  bits 0-23 = vertex id, bits 24-31 = its reach code
-                          u32 edge    file offset of the edge record
+                          u32 edge    file offset of the edge record (4-byte aligned); v2:
+                                      bit 0 = arriving at the target over this edge is a
+                                      restricted from arc there (readers mask ~3)
                           u16 weight  (>= 1)
                           i16 dlat, i16 dlon   target minus this vertex
                           u8  info    bits 0-4 class, bit5 OUT (this -> target allowed),
@@ -425,6 +449,12 @@ edge record (4-byte aligned, Hilbert order by midpoint), 32 B + 4 B per extra po
   u8  flags             bit0 a->b ok, bit1 b->a ok, bit2 roundabout, bit3 cycle
                         infrastructure, bit4 toll
   u16 npts (2..1000), i32 lat0, i32 lon0, then (i16 dlat, i16 dlon) x (npts - 1)
+
+turn restrictions (v2), restr_count x 8 B at restr_off (after the grid list, before the meta),
+sorted by via id, then from arc:
+  u32 via vertex id, u8 from_arc, u8 to_arc   (arc indices at the via vertex)
+  u8  kind  0 = no (this turn is banned), 1 = only (every other turn from from_arc is banned)
+  u8  0
 
 reach code k: 0 = none, 1..254 = reach <= 50 m x 1.0362^(k-1) (rounded up; 254 = 400 km),
   255 = unbounded (every vertex of a pack built with --reach-sources 0)
@@ -472,6 +502,22 @@ distance, time, street name and ref; `buddy_route_step_text` formats one).
   of the 1 MB node table on both. Random pairs up to ~30 km: bike 2 of 160 routes worse
   (+0.7%, +2.0%), foot 0 of 134. The price: a short walk downtown reads ~60% more
   blocks (125 to 199), because the reach bands split its vertices across blocks.
+- **Turn restrictions (v2 packs):** the search is edge-based only where they apply. Arriving
+  at a via vertex over a flagged arc gives the vertex a search state for that incoming arc
+  (the hash key is the 24-bit vertex id with the incoming arc index + 1 in the top 8 bits);
+  every other arrival shares the vertex's plain state. To find the incoming arc's index the
+  search reads the target's block (only for flagged arcs, after reach pruning). Expanding a
+  tagged state binary-searches the restriction section (through the block cache) and skips
+  the banned arcs (`only`: all but its to arc). The seeds (the start edge's ends) are tagged
+  when leaving the start edge there is restricted, and entering the target edge is checked as
+  a turn too. A U-turn straight back to the vertex just left (which a plain node-based search
+  never does, but a detour around a banned turn can) costs 60 s (car) / 100 m (foot, bike),
+  so a short way around the block wins over a U-turn on the spot. Reach is computed on the same
+  restricted graph (one extra state per restricted arrival in `route_reach.c`'s input), because
+  detours forced by restrictions can run over small roads far from both ends: with plain-graph
+  reach, 3 of 247 random region-wide car routes came out up to 1.4% slower than unpruned; with
+  restricted reach 1 (+0.5%, a sampling miss the version 1 pack has too). Version 1 packs load
+  and route exactly as before (checked on 150 random car routes: identical results).
 - **Result:** walks the parent chain, emits each edge's polyline (partial at both
   ends), and builds maneuvers from the arcs at each junction: the turn angle comes from
   the stored bearings. Steps are emitted for real choices (another way out),
@@ -492,23 +538,28 @@ including 2 snaps, plus 10x the Mac's CPU time):
 
 | route | km | min | expansions | nodes | reads (search) | snap reads | est. device |
 |---|---|---|---|---|---|---|---|
-| car London -> Toronto downtown | 194.6 | 121 | 8,156 | 8,323 | 442 (275) | 9 | ~0.46 s |
-| car Waterloo -> Guelph | 28.2 | 32 | 5,465 | 5,552 | 214 (151) | 19 | ~0.24 s |
-| car Queen/Spadina -> Yonge/Bloor | 3.6 | 6 | 1,605 | 1,680 | 60 (47) | 17 | ~0.08 s |
+| car London -> Toronto downtown | 194.6 | 121 | 8,503 | 8,712 | 484 (311) | 9 | ~0.5 s |
+| car Waterloo -> Guelph | 28.2 | 32 | 5,719 | 5,818 | 235 (171) | 19 | ~0.26 s |
+| car Queen/Spadina -> Yonge/Bloor | 3.6 | 6 | 1,731 | 1,837 | 69 (55) | 17 | ~0.09 s |
 | foot Union Stn -> Yorkville | 3.3 | 42 | 3,824 | 4,045 | 199 | 40 | ~0.24 s |
 | foot UW -> Laurier | 1.4 | 18 | 687 | 782 | 33 | 18 | ~0.05 s |
-| bike Kitchener -> UW | 5.8 | 22 | 2,253 | 2,415 | 117 | 25 | ~0.14 s |
-| bike Humber Bay -> Jarvis (waterfront) | 10.0 | 38 | 317 | 375 | 44 | 15 | ~0.06 s |
+| bike Kitchener -> UW | 5.8 | 22 | 2,267 | 2,435 | 129 | 25 | ~0.16 s |
+| bike Humber Bay -> Jarvis (waterfront) | 10.0 | 38 | 320 | 378 | 50 | 15 | ~0.07 s |
 
 The Mac's CPU time for a whole find, with every block cached, is 0.06-0.6 ms. Even at
 100x slower on the S3, SD reads dominate. Every route matches plain A*'s cost. The bike
 routes run 79% (Spurline and Laurel trails) and 100% (Martin Goodman / Waterfront
-Trail) on cycle infrastructure.
+Trail) on cycle infrastructure. Car and bike numbers are with turn restrictions (version 2
+packs; the routes are the same as before, at 10-15% more reads). Over 247 random region-wide car
+routes, restrictions changed 37 (all by < 1.4%; reads per route 236 -> 266 on average, the
+largest 792 -> 1,159, which is the 64-block cache thrashing: with 128 blocks 490 -> 513).
 
 **Not done yet:**
 
-- turn restrictions (OSM `restriction` relations) and turn costs. In-town car routes
-  zig-zag between parallel streets because a turn costs nothing.
+- turn restrictions with a via way (1,276 relations in the area, often U-turn bans across a
+  divided road) and conditional (time-of-day) restrictions.
+- turn costs (only a U-turn penalty). In-town car routes zig-zag between parallel streets
+  because a turn costs nothing.
 - elevation for bike (SRTM).
 - `destination`/exit-number tags on ramps. Ramps read as "Keep right" with no name.
 - FAT fast-seek. Without it, a seek deep into the 139 MB foot pack walks the FAT chain

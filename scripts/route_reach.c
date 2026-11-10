@@ -13,6 +13,9 @@
  * reach_T(v) = min(m(v), height(v)) with m = metres from the source and height =
  * the longest metres from v down to a descendant; reach(v) = max over the trees.
  * That is a lower bound of the true reach; the generator adds a margin.
+ * With turn restrictions the generator passes the device's search states as the
+ * nodes (vertex i < nv, then one state per restricted arrival at a via vertex)
+ * and takes a vertex's reach as the largest of its states'.
  *
  * In:  argv[1] graph file: u32 nv, u32 narcs, u32 src[narcs], u32 dst[narcs],
  *                          u32 weight[narcs], f32 len_m[narcs], u32 nsrc, u32 sources[nsrc]

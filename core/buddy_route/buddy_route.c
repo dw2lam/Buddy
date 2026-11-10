@@ -29,9 +29,14 @@
 #define EDGE_BWD 2
 #define EDGE_RBT 4
 #define EDGE_INFRA 8
+#define VID_MASK 0xFFFFFFu          /* search key = vertex id | (incoming arc + 1) << 24 at a via vertex */
+#define RESTR_REC 8
+#define UTURN_PEN_TIME 600u         /* U-turn back to the vertex just left: 60 s (car, 0.1 s units) */
+#define UTURN_PEN_DIST 100u         /* ... 100 m (foot, bike) */
 
 typedef struct {
-    uint32_t id, g, parent, hpos;   /* parent = node index | arc index << 24 */
+    uint32_t id, g, parent, hpos;   /* id = search key (VID_MASK bits = vertex id, top 8 bits = tag);
+                                       parent = node index | arc index (at the parent) << 24 */
 } node_t;
 
 typedef struct {
@@ -49,6 +54,7 @@ struct buddy_route {
     uint32_t file_size;
     float reach_base, reach_growth, reach_mul, reach_add;
     float reach2[256];              /* pruning radius per reach code, squared metres (+inf = never) */
+    uint32_t restr_off, restr_count;    /* v2: turn restriction records (0 = none) */
     /* block cache */
     uint16_t ncache, nused;
     int16_t last;
@@ -173,7 +179,8 @@ static bool vertex(buddy_route_t *r, uint32_t id, vtx_t *v)
 
 #define ARC_T(a) (u32(a) & 0xFFFFFFu)
 #define ARC_REACH(a) ((a)[3])         /* reach code of the target vertex */
-#define ARC_E(a) u32((a) + 4)
+#define ARC_E(a) (u32((a) + 4) & ~3u)   /* edge offsets are 4-byte aligned */
+#define ARC_RESTR(a) ((a)[4] & 1u)     /* v2: arriving at the target over this arc is restricted */
 #define ARC_W(a) u16((a) + 8)
 #define ARC_DLAT(a) ((int16_t)u16((a) + 10))
 #define ARC_DLON(a) ((int16_t)u16((a) + 12))
@@ -293,7 +300,8 @@ int buddy_route_open(buddy_route_t **out, const char *path, void *mem, size_t me
         fclose(r->f);
         return BUDDY_ROUTE_ERR_IO;
     }
-    if (memcmp(h, "BRPK", 4) || u16(h + 4) != 1 || u16(h + 6) != HDR_SIZE || h[9] != 12) {
+    uint16_t version = u16(h + 4);
+    if (memcmp(h, "BRPK", 4) || (version != 1 && version != 2) || u16(h + 6) != HDR_SIZE || h[9] != 12) {
         fclose(r->f);
         return BUDDY_ROUTE_ERR_FORMAT;
     }
@@ -322,7 +330,13 @@ int buddy_route_open(buddy_route_t **out, const char *path, void *mem, size_t me
     r->file_size = u32(h + 92);
     memcpy(&r->reach_mul, h + 96, 4);
     memcpy(&r->reach_add, h + 100, 4);
-    if (!r->gdlat || !r->gdlon || r->speed < 0 || !(r->h_scale > 0)) {
+    if (version >= 2) {
+        r->restr_off = u32(h + 104);
+        r->restr_count = u32(h + 108);
+    }
+    if (!r->gdlat || !r->gdlon || r->speed < 0 || !(r->h_scale > 0) ||
+        (r->restr_count && (r->restr_off < r->edges_off ||
+                            (uint64_t)r->restr_off + (uint64_t)r->restr_count * RESTR_REC > r->file_size))) {
         fclose(r->f);
         return BUDDY_ROUTE_ERR_FORMAT;
     }
@@ -537,6 +551,61 @@ static void reach_table(buddy_route_t *r, float mul, float add)
     }
 }
 
+/* ------------------------------------------------------------------ turn restrictions */
+
+/* Index of the arc of v along edge eoff, -1 if none (parallel edges have distinct offsets). */
+static int arc_of_edge(const vtx_t *v, uint32_t eoff)
+{
+    for (uint32_t i = 0; i < v->narcs; i++)
+        if (ARC_E(v->arcs + 16 * i) == eoff) return (int)i;
+    return -1;
+}
+
+/* The turn restrictions at via vertex `via` for arrivals over its arc `from`. With ban, sets
+ * bit i of ban[] for each arc i the turn may not leave by (an `only` record bans all but its
+ * to arc). Returns whether any record applies. Records are 8 B (u32 via, u8 from, u8 to,
+ * u8 kind 0 no / 1 only, u8 0), sorted by via id, read through the block cache. */
+static bool restr_bans(buddy_route_t *r, uint32_t via, uint32_t from, uint8_t ban[32])
+{
+    if (ban) memset(ban, 0, 32);
+    if (!r->restr_count) return false;
+    uint8_t rec[RESTR_REC];
+    uint32_t lo = 0, hi = r->restr_count;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (!rd(r, r->restr_off + mid * RESTR_REC, rec, 4)) return false;
+        if (u32(rec) < via) lo = mid + 1;
+        else hi = mid;
+    }
+    bool any = false, only = false;
+    uint8_t keep[32] = {0};
+    for (uint32_t i = lo; i < r->restr_count; i++) {
+        if (!rd(r, r->restr_off + i * RESTR_REC, rec, RESTR_REC) || u32(rec) != via) break;
+        if (rec[4] != from) continue;
+        any = true;
+        if (!ban) break;
+        uint8_t to = rec[5], bit = (uint8_t)(1u << (to & 7));
+        if (rec[6] == 1) {
+            only = true;
+            keep[to >> 3] |= bit;
+        } else {
+            ban[to >> 3] |= bit;
+        }
+    }
+    if (only)
+        for (int k = 0; k < 32; k++) ban[k] |= (uint8_t)~keep[k];
+    return any;
+}
+
+#define BANNED(ban, i) ((ban)[(i) >> 3] & (1u << ((i) & 7)))
+
+/*
+ * Turn restrictions make the search edge-based only where they apply: arriving at a via
+ * vertex over a restricted arc (ARC_RESTR on the arc that leads there) gives a search key
+ * tagged with that incoming arc, so the vertex has one state per restricted arrival plus the
+ * plain state for every other arrival, and expanding a tagged state skips the banned turns.
+ * Elsewhere the search stays node-based. Entering the target edge is a turn too.
+ */
 static int search(buddy_route_t *r, const buddy_route_pos_t *S, const buddy_route_pos_t *T, bool prune,
                   uint32_t max_exp, found_t *fo, buddy_route_stats_t *st)
 {
@@ -546,6 +615,7 @@ static int search(buddy_route_t *r, const buddy_route_pos_t *S, const buddy_rout
     const float hs = r->h_scale * 0.99f;
     const float skx = (float)(M_PER_E5 * cos(S->lat * 1e-5 * DEG2RAD));
     bool added;
+    uint8_t ban[32];
 
     /* seeds: the two ends of the start edge, if the edge may be driven that way */
     for (int side = 0; side < 2; side++) {
@@ -553,15 +623,19 @@ static int search(buddy_route_t *r, const buddy_route_pos_t *S, const buddy_rout
         if (!(S->flags & need)) continue;
         uint32_t id = side == 0 ? S->a : S->b;
         uint32_t g = side == 0 ? part(S->weight, S->frac) : part(S->weight, FRAC_ONE - S->frac);
-        int64_t n = node_get(r, id, &added);
+        vtx_t v;
+        if (!vertex(r, id, &v)) return BUDDY_ROUTE_ERR_FORMAT;
+        int32_t vlat = v.lat, vlon = v.lon;
+        uint32_t key = id;
+        int ai = r->restr_count ? arc_of_edge(&v, S->edge) : -1;
+        if (ai >= 0 && restr_bans(r, id, (uint32_t)ai, NULL)) key |= (uint32_t)(ai + 1) << 24;
+        int64_t n = node_get(r, key, &added);
         if (n < 0) return BUDDY_ROUTE_ERR_LIMIT;
         if (!added && r->nodes[n].g <= g) continue;
         r->nodes[n].g = g;
         r->nodes[n].parent = START_IDX | (uint32_t)side << 24;
         if (added) {
-            vtx_t v;
-            if (!vertex(r, id, &v)) return BUDDY_ROUTE_ERR_FORMAT;
-            float dx = (v.lon - T->lon) * kx, dy = (v.lat - T->lat) * M_PER_E5;
+            float dx = (vlon - T->lon) * kx, dy = (vlat - T->lat) * M_PER_E5;
             heap_push(r, (uint32_t)n, g + (uint32_t)(sqrtf(dx * dx + dy * dy) * hs));
         }
     }
@@ -570,10 +644,22 @@ static int search(buddy_route_t *r, const buddy_route_pos_t *S, const buddy_rout
         if (top.f >= fo->best) break;
         if (++st->expanded > max_exp) return BUDDY_ROUTE_ERR_LIMIT;
         uint32_t ni = top.n;
-        uint32_t id = r->nodes[ni].id, g = r->nodes[ni].g;
+        uint32_t key = r->nodes[ni].id, id = key & VID_MASK, g = r->nodes[ni].g;
+        /* a tagged state: look its restrictions up before reading the vertex (the lookup can
+           touch other blocks; v.arcs must stay in the cache) */
+        bool restricted = (key >> 24) && restr_bans(r, id, (key >> 24) - 1, ban);
+        /* the vertex this state was reached from: going straight back there is a U-turn. A plain
+           node-based search never does that (that vertex is settled), but a detour around a banned
+           turn can (back into the via vertex in another state), so it costs a penalty */
+        uint32_t pn = r->nodes[ni].parent & START_IDX;
+        uint32_t back = pn == START_IDX ? INF : (r->nodes[pn].id & VID_MASK);
+        uint32_t upen = r->unit == 0 ? UTURN_PEN_TIME : UTURN_PEN_DIST;
+        vtx_t v;
+        if (!vertex(r, id, &v)) return r->ioerr ? BUDDY_ROUTE_ERR_IO : BUDDY_ROUTE_ERR_FORMAT;
         if (id == T->a && (T->flags & EDGE_FWD)) {
             uint32_t c = g + part(T->weight, T->frac);
-            if (c < fo->best) {
+            int ti = restricted ? arc_of_edge(&v, T->edge) : -1;
+            if (c < fo->best && !(ti >= 0 && BANNED(ban, ti))) {
                 fo->best = c;
                 fo->goal = ni;
                 fo->goal_side = 0;
@@ -581,20 +667,20 @@ static int search(buddy_route_t *r, const buddy_route_pos_t *S, const buddy_rout
         }
         if (id == T->b && (T->flags & EDGE_BWD)) {
             uint32_t c = g + part(T->weight, FRAC_ONE - T->frac);
-            if (c < fo->best) {
+            int ti = restricted ? arc_of_edge(&v, T->edge) : -1;
+            if (c < fo->best && !(ti >= 0 && BANNED(ban, ti))) {
                 fo->best = c;
                 fo->goal = ni;
                 fo->goal_side = 1;
             }
         }
-        vtx_t v;
-        if (!vertex(r, id, &v)) return r->ioerr ? BUDDY_ROUTE_ERR_IO : BUDDY_ROUTE_ERR_FORMAT;
         const uint8_t *a = v.arcs;
         for (uint32_t i = 0; i < v.narcs; i++, a += 16) {
             if (!(ARC_INFO(a) & ARC_OUT)) continue;
-            uint32_t ng = g + ARC_W(a);
-            if (ng >= fo->best) continue;
+            if (restricted && BANNED(ban, i)) continue;
             uint32_t t = ARC_T(a);
+            uint32_t ng = g + ARC_W(a) + (t == back ? upen : 0);
+            if (ng >= fo->best) continue;
             int32_t wlat = v.lat + ARC_DLAT(a), wlon = v.lon + ARC_DLON(a);
             float dx = (wlon - T->lon) * kx, dy = (wlat - T->lat) * M_PER_E5, dt2 = dx * dx + dy * dy;
             if (prune && t != T->a && t != T->b) {
@@ -606,7 +692,20 @@ static int search(buddy_route_t *r, const buddy_route_pos_t *S, const buddy_rout
                     if (rr < sx * sx + sy * sy) continue;
                 }
             }
-            int64_t m = node_get(r, t, &added);
+            uint32_t tkey = t;
+            if (ARC_RESTR(a)) {
+                /* the state is per incoming arc: find this edge among the target's arcs. That
+                   reads the target's block, so v is looked up again after it (a cache hit unless
+                   the cache is tiny) to keep `a` pointing into a cached block */
+                vtx_t w;
+                uint32_t eoff = ARC_E(a);
+                if (!vertex(r, t, &w)) return r->ioerr ? BUDDY_ROUTE_ERR_IO : BUDDY_ROUTE_ERR_FORMAT;
+                int wi = arc_of_edge(&w, eoff);
+                if (wi < 0 || !vertex(r, id, &v)) return r->ioerr ? BUDDY_ROUTE_ERR_IO : BUDDY_ROUTE_ERR_FORMAT;
+                a = v.arcs + 16 * i;
+                tkey |= (uint32_t)(wi + 1) << 24;
+            }
+            int64_t m = node_get(r, tkey, &added);
             if (m < 0) return BUDDY_ROUTE_ERR_LIMIT;
             node_t *nd = &r->nodes[m];
             if (!added && (nd->hpos == CLOSED || ng >= nd->g)) continue;
@@ -868,7 +967,7 @@ static int build_result(buddy_route_t *r, const buddy_route_pos_t *S, const budd
         uint32_t cur_disp = disp(&ein);
         uint8_t exits = 0;
         for (uint32_t j = 0; j < k; j++) {
-            uint32_t vid = r->nodes[path[j]].id;
+            uint32_t vid = r->nodes[path[j]].id & VID_MASK;
             /* the outgoing leg */
             uint32_t out_edge;
             if (j + 1 < k) {
@@ -891,11 +990,11 @@ static int build_result(buddy_route_t *r, const buddy_route_pos_t *S, const budd
             /* the junction at vid: incoming ein, outgoing e2 */
             vtx_t v;
             if (!vertex(r, vid, &v)) return BUDDY_ROUTE_ERR_FORMAT;
-            const uint8_t *ain = NULL, *aout = NULL;
+            const uint8_t *ain = NULL, *aout = NULL;     /* the same arc for a U-turn */
             for (uint32_t i = 0; i < v.narcs; i++) {
                 const uint8_t *a = v.arcs + 16 * i;
                 if (ARC_E(a) == ein.off && !ain) ain = a;
-                else if (ARC_E(a) == e2.off && !aout) aout = a;
+                if (ARC_E(a) == e2.off && !aout) aout = a;
             }
             if (!ain || !aout) return BUDDY_ROUTE_ERR_FORMAT;
             uint8_t hin = (uint8_t)(ARC_BRG(ain) + 128), hout = ARC_BRG(aout);
