@@ -41,6 +41,14 @@ bool muse_say_ready(void)
     return s_ready > 0;
 }
 
+bool muse_say_has(const char *name)
+{
+    char path[80];
+    struct stat st;
+    snprintf(path, sizeof(path), DIR "/%s.wav", name);
+    return stat(path, &st) == 0;
+}
+
 static bool speaker_busy(void)
 {
     muse_media_status_t m;

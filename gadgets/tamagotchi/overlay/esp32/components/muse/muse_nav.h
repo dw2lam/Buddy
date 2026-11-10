@@ -22,6 +22,8 @@ void muse_nav_set_focus(muse_nav_focus_fn fn);
 /* Turn by turn under way (Go): the map follows here at zoom z. */
 typedef void (*muse_nav_follow_fn)(int z);
 void muse_nav_set_follow(muse_nav_follow_fn fn);
+/* Going: where you'd be along the route by now, between fixes. */
+bool muse_nav_guide_pos(double *lat, double *lon);
 bool muse_nav_going(void);
 
 /* Directions asked for from any task (Muse's maps.directions): Maps opens,

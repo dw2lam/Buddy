@@ -83,6 +83,14 @@ static float *s_cum;            /* metres along the route to each point */
 static bool s_going, s_rerouting, s_arrived;
 static int s_gi;                /* the route segment last matched */
 static int s_off, s_shown_step = -2;
+/* Between fixes (Wi-Fi's come every 15-20 s), where you'd be by now: the last
+ * fix's place along the route, moved on at the speed the fixes have shown. */
+static double s_fix_lat, s_fix_lon;
+static float s_fix_along, s_speed, s_pred_along = -1;
+static bool s_speed_known;
+static int64_t s_fix_at;
+static bool s_zoomed;            /* in close for the turn coming */
+static int s_zoom_step = -1;
 static int s_said_step = -1, s_said_lvl;   /* spoken prompts: the step, and how close it was told */
 static lv_obj_t *s_voice_btn;
 static int64_t s_guide_at, s_reroute_at;
@@ -776,13 +784,15 @@ static const char *turn_clip(const buddy_route_step_t *st, char *b, size_t n)
     }
 }
 
-/* Told twice ahead and once at the turn, by how fast you go there:
- * driving at 1 km and 300 m, walking at 100 m, biking at 200 m. */
+/* Told ahead and again at the turn, by how fast you go there: driving at
+ * 1 km, 300 m and 100 m, then "now" at 30 m; walking at 100 m and 50 m, "now"
+ * at 12 m; biking at 200 m and 50 m, "now" at 15 m. */
 static void speak(int k, const buddy_route_step_t *st, float to)
 {
-    static const int ahead[3][3] = { { 1000, 300, 60 }, { 0, 100, 20 }, { 0, 200, 30 } };
+    static const int ahead[3][4] = { { 1000, 300, 100, 30 }, { 0, 100, 50, 12 }, { 0, 200, 50, 15 } };
     const int *a = ahead[LV_CLAMP(0, s_mode, 2)];
-    int lvl = to < a[2] ? 3 : to < a[1] ? 2 : a[0] && to < a[0] ? 1 : 0;
+    int lvl = to < a[3] ? 4 : to < a[2] ? 3 : to < a[1] ? 2 : a[0] && to < a[0] ? 1 : 0;
+    int tier = lvl >= 1 && lvl <= 3 ? a[lvl - 1] : 0;
     if (k != s_said_step) {
         s_said_step = k;
         s_said_lvl = 0;
@@ -792,16 +802,23 @@ static void speak(int k, const buddy_route_step_t *st, float to)
     char b[16], name[40];
     const char *t = turn_clip(st, b, sizeof(b));
     if (!t) return;
-    if (lvl == 3) {
-        if (st->turn != BUDDY_ROUTE_ARRIVE) muse_say(t);   /* arriving says itself */
+    if (lvl == 4) {
+        if (st->turn == BUDDY_ROUTE_ARRIVE) return;   /* arriving says itself */
+        snprintf(name, sizeof(name), "%s_now", t);
+        muse_say(muse_say_has(name) ? name : t);      /* a card from before "now" has the bare one */
         return;
     }
-    /* The distance, to the nearest one recorded. */
+    /* The distance, to the nearest one recorded, and no further than the tier
+     * it was told at ("in 100 metres" at 100 m, not "150"). */
     static const int d[] = { 50, 100, 150, 200, 250, 300, 400, 500, 600, 700, 800, 900, 1000, 1500, 2000 };
     int best = d[0];
     for (size_t i = 0; i < sizeof(d) / sizeof(d[0]); i++) {
+        if (tier && d[i] > tier) break;
         if (fabsf(to - d[i]) < fabsf(to - best)) best = d[i];
     }
+    /* Already as close as the next tier tells it ("in 50 m" told at 70 m,
+     * then again at 50): leave it to that one. */
+    if (lvl < 3 && a[lvl] && best <= a[lvl]) return;
     snprintf(name, sizeof(name), "%d_%s", best, t);
     muse_say(name);
 }
@@ -898,6 +915,11 @@ static void on_go(lv_event_t *e)
     s_shown_step = -2;
     s_said_step = -1;
     s_guide_at = 0;
+    s_fix_at = 0;
+    s_speed_known = false;
+    s_pred_along = -1;
+    s_zoomed = false;
+    s_zoom_step = -1;
     voice_icon();
     muse_say("start");
     lv_obj_add_flag(s_card, LV_OBJ_FLAG_HIDDEN);
@@ -916,6 +938,9 @@ static void on_go(lv_event_t *e)
 static void end_go(void)
 {
     s_going = s_rerouting = s_arrived = false;
+    s_pred_along = -1;
+    if (s_zoomed && s_follow) s_follow(s_mode == 0 ? 15 : 16);
+    s_zoomed = false;
     if (!s_banner) return;
     lv_obj_add_flag(s_banner, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(s_bar, LV_OBJ_FLAG_HIDDEN);
@@ -958,6 +983,26 @@ static void guide(void)
     float along = 0, off = match((int32_t)lround(lat * 1e5), (int32_t)lround(lon * 1e5), &along);
     float total = s_cum[s_npts - 1], left = LV_MAX(0.0f, total - along);
     if (s_arrived) return;
+    /* A new fix: how fast you've come since the last, smoothed and no more
+     * than the mode goes. Between fixes, on from it at that speed. */
+    static const float VMAX[3] = { 36, 2.5f, 10 }, VWALK[3] = { 0, 1.3f, 4.5f }, HORIZON[3] = { 8, 20, 20 };
+    int mi = LV_CLAMP(0, s_mode, 2);
+    if (lat != s_fix_lat || lon != s_fix_lon || !s_fix_at) {
+        if (s_fix_at && s_pred_along >= 0) {
+            float dt = (float)(now - s_fix_at) / 1e6f;
+            if (dt > 0.5f) {
+                float v = LV_CLAMP(0.0f, (along - s_fix_along) / dt, VMAX[mi]);
+                s_speed = s_speed_known ? 0.5f * s_speed + 0.5f * v : v;
+                s_speed_known = true;
+            }
+        }
+        s_fix_lat = lat;
+        s_fix_lon = lon;
+        s_fix_along = along;
+        s_fix_at = now;
+    }
+    float since = LV_MIN((float)(now - s_fix_at) / 1e6f, HORIZON[mi]);
+    float pred = s_fix_along + (s_speed_known ? s_speed : VWALK[mi]) * since;
     if (left < 30 && off < 60) {
         s_arrived = true;
         set_icon(&s_stepv[s_nsteps - 1]);
@@ -982,11 +1027,27 @@ static void guide(void)
     } else {
         s_off = 0;
     }
-    /* The next turn: the first step ahead of here. */
+    /* The next turn: the first step ahead of the last fix. The prediction
+     * comes up to it but never past it: only a fix takes you round a corner
+     * (stopped at lights, you'd be told it's "now" a block early). */
     int k = 1;
     while (k < s_nsteps - 1 && s_cum[LV_MIN(s_stepv[k].pt, (uint32_t)s_npts - 1)] <= along + 5) k++;
     const buddy_route_step_t *st = &s_stepv[LV_MIN(k, s_nsteps - 1)];
-    float to = s_cum[LV_MIN(st->pt, (uint32_t)s_npts - 1)] - along;
+    float turn_at = s_cum[LV_MIN(st->pt, (uint32_t)s_npts - 1)];
+    if (pred > turn_at - 1) pred = LV_MAX(along, turn_at - 1);
+    s_pred_along = pred;
+    float to = turn_at - pred;
+    /* Close in on the map for the turn, out again once it's behind. */
+    static const float NEAR[3] = { 300, 60, 100 };
+    int zbase = s_mode == 0 ? 15 : 16;
+    if (s_follow && !s_zoomed && to < NEAR[mi] && st->turn != BUDDY_ROUTE_ARRIVE) {
+        s_zoomed = true;
+        s_zoom_step = k;
+        s_follow(zbase + 1);
+    } else if (s_follow && s_zoomed && k != s_zoom_step && to > NEAR[mi]) {
+        s_zoomed = false;
+        s_follow(zbase);
+    }
     if (k != s_shown_step) {
         s_shown_step = k;
         set_icon(st);
@@ -998,6 +1059,7 @@ static void guide(void)
     banner_text(big, small);
     speak(k, st, to);
     /* Left: the route's time, in proportion. */
+    left = LV_MAX(0.0f, total - pred);
     uint32_t secs = total > 0 ? (uint32_t)((double)s_time * left / total) : 0;
     char t[24], d[24], b[64];
     fmt_time(t, sizeof(t), secs);
@@ -1017,6 +1079,20 @@ static void guide(void)
 }
 
 void muse_nav_set_follow(muse_nav_follow_fn fn) { s_follow = fn; }
+
+/* Where you'd be on the route now (between fixes), for the map's dot. */
+bool muse_nav_guide_pos(double *lat, double *lon)
+{
+    if (!s_going || s_arrived || s_rerouting || s_pred_along < 0 || !s_cum || s_npts < 2 || s_state != 2) return false;
+    float d = s_pred_along;
+    int i = 1;
+    while (i < s_npts - 1 && s_cum[i] < d) i++;
+    float seg = s_cum[i] - s_cum[i - 1], t = seg > 0 ? (d - s_cum[i - 1]) / seg : 0;
+    t = LV_CLAMP(0.0f, t, 1.0f);
+    *lat = (s_pts[i - 1].lat + (s_pts[i].lat - s_pts[i - 1].lat) * t) / 1e5;
+    *lon = (s_pts[i - 1].lon + (s_pts[i].lon - s_pts[i - 1].lon) * t) / 1e5;
+    return true;
+}
 
 bool muse_nav_going(void) { return s_going; }
 

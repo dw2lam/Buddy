@@ -20,6 +20,8 @@ TURNS = {
 ORD = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth']
 for i, o in enumerate(ORD, 1):
     TURNS[f'rbt_{i}'] = f'at the roundabout, take the {o} exit'
+# Said right at the turn ("Turn left now"): the roundabout's without its "at the roundabout".
+NOW = {k: (t if not k.startswith('rbt_') else t.split(', ', 1)[1]) for k, t in TURNS.items()}
 
 DIST = {50: '50 metres', 100: '100 metres', 150: '150 metres', 200: '200 metres', 250: '250 metres',
         300: '300 metres', 400: '400 metres', 500: '500 metres', 600: '600 metres', 700: '700 metres',
@@ -32,6 +34,8 @@ OTHER = {'start': 'Starting route.', 'arrived': 'You have arrived.', 'rerouting'
 def phrases():
     for k, t in TURNS.items():
         yield k, t[0].upper() + t[1:] + '.'
+        n = NOW[k]
+        yield f'{k}_now', n[0].upper() + n[1:] + ' now.'
         for d, dt in DIST.items():
             yield f'{d}_{k}', f'In {dt}, {t}.'
     for d, dt in DIST.items():
@@ -44,11 +48,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('out', nargs='?', default=os.path.join(ROOT, '.mapwork', 'out', 'voice'))
     ap.add_argument('--voice', default='Samantha')
+    ap.add_argument('--missing', action='store_true', help='only the clips not made yet')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     n = size = 0
     for name, text in phrases():
         path = os.path.join(a.out, name + '.wav')
+        if a.missing and os.path.exists(path):
+            continue
         subprocess.run(['say', '-v', a.voice, '-o', path, '--file-format=WAVE', '--data-format=LEI16@16000', text],
                        check=True)
         n += 1

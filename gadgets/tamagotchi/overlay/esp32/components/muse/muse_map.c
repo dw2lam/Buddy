@@ -519,7 +519,10 @@ static void place_dot(void)
 {
     double la, lo;
     float acc;
-    if (!where(&la, &lo, &acc) || acc >= 2000) {   /* a town-wide guess isn't a place to mark */
+    /* Going somewhere: on the route, where you'd be by now between fixes. */
+    bool guided = muse_nav_guide_pos(&la, &lo);
+    if (guided) acc = 0;
+    if (!guided && (!where(&la, &lo, &acc) || acc >= 2000)) {   /* a town-wide guess isn't a place to mark */
         lv_obj_add_flag(s_dot, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_halo, LV_OBJ_FLAG_HIDDEN);
         return;

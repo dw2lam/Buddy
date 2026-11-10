@@ -8,3 +8,4 @@
  * or the clip isn't on the card. */
 void muse_say(const char *name);
 bool muse_say_ready(void);   /* the clips are on the card */
+bool muse_say_has(const char *name);   /* that clip is on the card */
