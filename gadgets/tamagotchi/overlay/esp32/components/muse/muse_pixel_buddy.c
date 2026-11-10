@@ -108,6 +108,25 @@ uint32_t muse_pixel_accent(muse_mode_t mode)
 
 /* Tilt against the resting tilt, in g across the screen (tilt() keeps it). */
 static float s_gx, s_gy;
+static bool s_pet_asleep;
+
+void muse_pixel_pet_asleep(bool asleep) { s_pet_asleep = asleep; }
+void muse_pixel_express(int expr, float secs)
+{
+    if (s_av && !s_classic) buddy_avatar_express(s_av, (buddy_av_expr_t)expr, secs);
+}
+void muse_pixel_set_mood(int expr)
+{
+    if (s_av && !s_classic) buddy_avatar_set_mood(s_av, (buddy_av_expr_t)expr);
+}
+void muse_pixel_dizzy(void)
+{
+    if (s_av && !s_classic) buddy_avatar_shake(s_av);
+}
+void muse_pixel_poke(void)
+{
+    if (s_av && !s_classic) buddy_avatar_poke(s_av);
+}
 static int64_t s_roll_test_until;
 
 void muse_pixel_roll_test(int secs) { s_roll_test_until = esp_timer_get_time() + (int64_t)secs * 1000000; }
@@ -175,6 +194,7 @@ void muse_pixel_render(const muse_pose_t *pose)
     };
     buddy_avatar_set_state(s_av, muse_ui_dim()           ? BUDDY_AV_SLEEPING   /* always on, dozing */
                                  : pose->working > 0 ? BUDDY_AV_WORKING
+                                 : s_pet_asleep && pose->mode == MUSE_MODE_IDLE ? BUDDY_AV_SLEEPING   /* the pet's own sleep */
                                                      : STATES[pose->mode]);
     if (s_music_bpm <= 0) {
         buddy_avatar_set_level(s_av, pose->level);

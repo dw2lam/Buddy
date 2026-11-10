@@ -313,10 +313,28 @@ def sun():
         line(d, [(x, y), (x2, y2)], 2.8)
     return im
 
+def food():
+    im, d = canvas()
+    circle(d, 18, 29, 11.5)
+    circle(d, 30, 29, 11.5)
+    rrect(d, 12, 26, 36, 40, 7)
+    circle(d, 24, 19, 3.2, OFF)   # the dip at the top
+    line(d, [(24, 18), (25.5, 9)], 2.6)
+    poly(d, [(27, 12), (35, 7), (33, 14)])
+    return im
+
+def ball():
+    im, d = canvas()
+    ring(d, 24, 24, 16, 3.2)
+    arc(d, 4, 24, 16, -50, 50, 2.8)
+    arc(d, 44, 24, 16, 130, 230, 2.8)
+    line(d, [(8, 24), (40, 24)], 2.8)
+    return im
+
 SMALL = [('speaker', speaker), ('speaker_off', speaker_off), ('mic_line', mic_line), ('power', power),
          ('wifi', wifi), ('moon', moon), ('airplay', airplay), ('aod', aod), ('torch', torch), ('sun', sun),
          ('clock', clock), ('calendar', calendar), ('cloud', cloud), ('keyboard', keyboard),
-         ('car', car), ('walk', walk), ('bike', bike), ('search', search)]
+         ('car', car), ('walk', walk), ('bike', bike), ('search', search), ('food', food), ('ball', ball)]
 SMALL_PX = 28
 
 GLYPHS = [('mic', mic), ('notes', notes), ('music', music), ('map', maps), ('chat', chat),

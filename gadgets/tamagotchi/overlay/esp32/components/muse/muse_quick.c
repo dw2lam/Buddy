@@ -13,6 +13,7 @@
  * icon, off dark with a light one; Wi-Fi on is blue, as a phone's is.
  */
 #include "muse_quick.h"
+#include "muse_pet.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -194,6 +195,25 @@ static lv_obj_t *icon(lv_obj_t *parent, const lv_image_dsc_t *g, uint32_t color)
     return i;
 }
 
+/* Feeding and playing (muse_pet.c). */
+#define CARE_X 96
+static lv_obj_t *s_need[2];
+
+static void care_paint(void)
+{
+    float food, fun, energy, love;
+    muse_pet_stats(&food, &fun, &energy, &love);
+    if (s_need[0]) lv_arc_set_value(s_need[0], (int)food);
+    if (s_need[1]) lv_arc_set_value(s_need[1], (int)fun);
+}
+
+static void on_care(lv_event_t *e)
+{
+    if ((intptr_t)lv_event_get_user_data(e)) muse_pet_play();
+    else muse_pet_feed();
+    care_paint();
+}
+
 void muse_quick_build(lv_obj_t *tile)
 {
     s_page = tile;
@@ -244,9 +264,29 @@ void muse_quick_build(lv_obj_t *tile)
         lv_obj_center(s_sq_icon[i]);
     }
 
-    /* The torch, smallest, at the bottom. */
+    /* The torch, smallest, at the bottom; feeding and playing either side,
+     * each ringed with how full that need is. */
     lv_obj_t *torch = plate(tile, TORCH, TORCH, LV_RADIUS_CIRCLE, 0, TORCH_Y, on_torch_btn, NULL);
     lv_obj_center(icon(torch, &bui_glyph_torch, 0xffffff));
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t *b = plate(tile, TORCH, TORCH, LV_RADIUS_CIRCLE, (i ? 1 : -1) * CARE_X, TORCH_Y, on_care, (void *)(intptr_t)i);
+        lv_obj_center(icon(b, i ? &bui_glyph_ball : &bui_glyph_food, 0xffffff));
+        s_need[i] = lv_arc_create(b);
+        lv_obj_remove_style_all(s_need[i]);
+        lv_obj_set_size(s_need[i], TORCH + 10, TORCH + 10);
+        lv_obj_center(s_need[i]);
+        lv_obj_add_flag(s_need[i], LV_OBJ_FLAG_IGNORE_LAYOUT);
+        lv_obj_remove_flag(s_need[i], LV_OBJ_FLAG_CLICKABLE);
+        lv_arc_set_bg_angles(s_need[i], 0, 360);
+        lv_arc_set_rotation(s_need[i], 270);
+        lv_arc_set_range(s_need[i], 0, 100);
+        lv_obj_set_style_arc_width(s_need[i], 4, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_rounded(s_need[i], true, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_color(s_need[i], lv_color_hex(i ? 0x30d158 : 0xff9f0a), LV_PART_INDICATOR);
+        lv_obj_set_style_arc_opa(s_need[i], LV_OPA_COVER, LV_PART_INDICATOR);
+        lv_obj_add_flag(b, LV_OBJ_FLAG_OVERFLOW_VISIBLE);   /* the ring sits just outside the button */
+    }
+    care_paint();
 
     paint();
     head();
@@ -257,6 +297,7 @@ void muse_quick_tick(void)
     if (!s_page) return;
     head();
     paint();
+    care_paint();
 }
 
 void muse_quick_shown(void) {}

@@ -66,6 +66,11 @@ struct buddy_avatar {
     float lean_tx, lean_ty, lean_x, lean_y;   /* gravity across the screen, smoothed */
     float rolled;                             /* rolling round the screen, radians */
     bool calm;                                /* being edited: holds still */
+    int expr, mood;                           /* buddy_av_expr_t: a timed face, and the resting one */
+    float expr_left;                          /* seconds the timed face has left */
+    bool eye_happy;                           /* ^^ eyes this frame */
+    int nshapes;                              /* this frame's hearts, z's, drops, blush */
+    struct { uint8_t kind; float x, y, s; uint16_t color; uint8_t alpha; } shape[10];
     /* rig */
     uint32_t rng;
     float blink, blink_at;
@@ -248,6 +253,23 @@ void buddy_avatar_shake(buddy_avatar_t *a)
 
 void buddy_avatar_set_rolled(buddy_avatar_t *a, float angle) { a->rolled = angle; }
 
+void buddy_avatar_express(buddy_avatar_t *a, buddy_av_expr_t e, float secs)
+{
+    if (a->calm) return;
+    a->expr = e;
+    a->expr_left = secs > 0 ? secs : 0;
+    if (e == BUDDY_EXPR_SURPRISED || e == BUDDY_EXPR_SCARED) a->squash_v -= 3.2f;   /* a start */
+    if (e == BUDDY_EXPR_LOVE || e == BUDDY_EXPR_HAPPY) a->squash_v += 2.0f;
+}
+
+void buddy_avatar_set_mood(buddy_avatar_t *a, buddy_av_expr_t mood) { a->mood = mood; }
+
+buddy_av_expr_t buddy_avatar_expression(const buddy_avatar_t *a)
+{
+    if (a->calm) return BUDDY_EXPR_NONE;
+    return (buddy_av_expr_t)(a->expr_left > 0 ? a->expr : a->mood);
+}
+
 /* Against the rim: it squashes, harder the harder it hit. */
 void buddy_avatar_set_calm(buddy_avatar_t *a, bool calm)
 {
@@ -394,6 +416,20 @@ void buddy_avatar_step(buddy_avatar_t *a, float dt)
         a->dizzy -= dt;
     }
     if (a->grumpy > 0) a->grumpy -= dt;
+    if (a->expr_left > 0) {
+        a->expr_left -= dt;
+        if (a->expr_left <= 0) a->expr = BUDDY_EXPR_NONE;
+    }
+    if (s == BUDDY_AV_IDLE) {
+        switch (buddy_avatar_expression(a)) {
+        case BUDDY_EXPR_SAD: tx *= 0.3f; ty = 0.55f; break;
+        case BUDDY_EXPR_SLEEPY: ty = 0.35f; break;
+        case BUDDY_EXPR_BORED: tx = 0.8f * sinf(a->t * 0.35f); ty = 0.2f; break;
+        case BUDDY_EXPR_SCARED: tx = 0.6f * sinf(a->t * 9.0f); ty = -0.1f; break;
+        case BUDDY_EXPR_SURPRISED: tx = 0; ty = -0.15f; break;
+        default: break;
+        }
+    }
     /* Tilt: slow, so a hand's tremor never reaches it. */
     a->lean_x += (a->lean_tx - a->lean_x) * (1 - expf(-dt * 3));
     a->lean_y += (a->lean_ty - a->lean_y) * (1 - expf(-dt * 3));
@@ -481,6 +517,105 @@ static void insert_x(buddy_avatar_t *a, int row, float x, float w)
     a->nx[row] = (uint8_t)(n + 1);
 }
 
+enum { SH_HEART, SH_Z, SH_DROP, SH_BLUSH };
+
+static void add_shape(buddy_avatar_t *a, int kind, float x, float y, float s, uint32_t rgb, float alpha)
+{
+    if (a->nshapes >= (int)(sizeof(a->shape) / sizeof(a->shape[0])) || alpha <= 0.02f) return;
+    a->shape[a->nshapes].kind = (uint8_t)kind;
+    a->shape[a->nshapes].x = x;
+    a->shape[a->nshapes].y = y;
+    a->shape[a->nshapes].s = s;
+    a->shape[a->nshapes].color = rgb565((float)(rgb >> 16 & 255), (float)(rgb >> 8 & 255), (float)(rgb & 255));
+    a->shape[a->nshapes].alpha = (uint8_t)(fminf(alpha, 1.0f) * 255);
+    a->nshapes++;
+}
+
+static inline float frac(float x) { return x - floorf(x); }
+
+/* The face's expression (eyes, mouth) and what floats round it. */
+static void express_face(buddy_avatar_t *a, float b, float R)
+{
+    a->eye_happy = false;
+    a->nshapes = 0;
+    if (a->calm) return;
+    if (a->state == BUDDY_AV_SLEEPING) {
+        /* Asleep: z's drift up and away. */
+        for (int i = 0; i < 3; i++) {
+            float p = frac(a->t / 2.6f + i / 3.0f);
+            add_shape(a, SH_Z, a->cx + 0.5f * R + 0.5f * R * p, a->cy - 0.7f * R - 0.75f * R * p,
+                      (0.06f + 0.07f * p) * R, 0xdfe6ff, p < 0.15f ? p / 0.15f : 1 - (p - 0.15f) / 0.85f);
+        }
+        return;
+    }
+    if (a->state != BUDDY_AV_IDLE) return;
+    float t = a->t;
+    switch (buddy_avatar_expression(a)) {
+    case BUDDY_EXPR_LOVE:
+        for (int i = 0; i < 2; i++) {
+            float p = frac(t / 1.5f + i * 0.5f);
+            float x = a->cx + (i ? 0.48f : -0.44f) * R + 0.08f * R * sinf(p * 7 + i);
+            add_shape(a, SH_HEART, x, a->cy - 1.0f * R - 0.5f * R * p, (0.09f + 0.06f * sinf(p * PI)) * R, 0xff4d6d,
+                      p < 0.2f ? p / 0.2f : 1 - (p - 0.2f) / 0.8f);
+        }
+        /* happy under the hearts */
+        __attribute__((fallthrough));
+    case BUDDY_EXPR_HAPPY:
+        a->eye_happy = true;
+        a->mouth_curve = 1.4f;
+        a->mouth_w = 0.18f * R;
+        add_shape(a, SH_BLUSH, a->eye_l[0] - 0.05f * R, a->eye_l[1] + 0.2f * R, 0.1f * R, 0xff6b8a, 0.55f);
+        add_shape(a, SH_BLUSH, a->eye_r[0] + 0.05f * R, a->eye_r[1] + 0.2f * R, 0.1f * R, 0xff6b8a, 0.55f);
+        break;
+    case BUDDY_EXPR_SURPRISED:
+        a->eye_a *= 1.22f;
+        a->eye_b = fmaxf(a->eye_b, b * 0.5f) * 1.25f;
+        a->mouth_w = 0.08f * R;
+        a->mouth_open = 0.075f * R;
+        break;
+    case BUDDY_EXPR_SCARED:
+        a->eye_a *= 1.18f;
+        a->eye_b *= 1.22f;
+        a->mouth_curve = -0.35f + 0.45f * sinf(t * 24);
+        add_shape(a, SH_DROP, a->cx + 0.66f * R, a->cy - 0.5f * R + 0.18f * R * frac(t / 1.1f), 0.07f * R, 0x7cc8ff, 0.95f);
+        break;
+    case BUDDY_EXPR_SAD:
+        a->mouth_curve = -0.85f;
+        for (int i = 0; i < 2; i++) {
+            float p = frac(t / 1.2f + i * 0.5f);
+            const float *e = i ? a->eye_r : a->eye_l;
+            add_shape(a, SH_DROP, e[0] + (i ? 0.03f : -0.03f) * R, e[1] + a->eye_b + 0.05f * R + 0.45f * R * p,
+                      0.042f * R, 0x7cc8ff, 1 - p);
+        }
+        break;
+    case BUDDY_EXPR_SICK:
+        a->eye_b *= 0.55f;
+        a->mouth_curve = -0.3f + 0.35f * sinf(t * 6);
+        add_shape(a, SH_DROP, a->cx + 0.64f * R, a->cy - 0.45f * R + 0.12f * R * frac(t / 1.6f), 0.065f * R, 0x9be38a, 0.9f);
+        break;
+    case BUDDY_EXPR_SLEEPY:
+        a->eye_b *= 0.4f;
+        a->mouth_curve = 0.2f;
+        break;
+    case BUDDY_EXPR_EATING:
+        a->eye_happy = true;
+        a->mouth_w = 0.13f * R;
+        a->mouth_open = (0.02f + 0.075f * (0.5f + 0.5f * sinf(t * 13))) * R;
+        break;
+    case BUDDY_EXPR_YAWN:
+        a->lid = 1;
+        a->mouth_w = 0.1f * R;
+        a->mouth_open = 0.15f * R;
+        break;
+    case BUDDY_EXPR_BORED:
+        a->eye_b *= 0.5f;
+        a->mouth_curve = 0;
+        break;
+    default:
+        break;
+    }
+}
+
 static void place_frame(buddy_avatar_t *a)
 {
     const type_t *ty = &TYPES[a->type];
@@ -565,6 +700,8 @@ static void place_frame(buddy_avatar_t *a)
         else if (a->dizzy > 0) a->mouth_curve = -0.15f + 0.3f * sinf(a->t * 13);
     }
 
+    express_face(a, b, R);
+
     /* The highlight stays upper left however the body turns. */
     a->hi_x = a->cx - 0.36f * R * a->sx;
     a->hi_y = a->cy - 0.44f * R * a->sy;
@@ -576,6 +713,14 @@ static void place_frame(buddy_avatar_t *a)
     a->bx1 = (int)(maxx + antenna) + pad + 1;
     a->by0 = (int)(miny - antenna) - pad;
     a->by1 = (int)(maxy + antenna) + pad + 1;
+    /* Hearts, z's and drops can be outside the body. */
+    for (int i = 0; i < a->nshapes; i++) {
+        float r = a->shape[i].s * 1.4f + 2;
+        if (a->shape[i].x - r < a->bx0) a->bx0 = (int)(a->shape[i].x - r);
+        if (a->shape[i].x + r > a->bx1) a->bx1 = (int)(a->shape[i].x + r) + 1;
+        if (a->shape[i].y - 2.2f * r < a->by0) a->by0 = (int)(a->shape[i].y - 2.2f * r);
+        if (a->shape[i].y + r > a->by1) a->by1 = (int)(a->shape[i].y + r) + 1;
+    }
     if (a->bx0 < 0) a->bx0 = 0;
     if (a->by0 < 0) a->by0 = 0;
     if (a->bx1 >= a->size) a->bx1 = a->size - 1;
@@ -785,6 +930,58 @@ static void arc_row(uint16_t *row, int rx0, int rx1, int y, float cx, float cy, 
     }
 }
 
+/* Inside a shape (centre, size s) at a point, for the 2x2 samples below. */
+static bool in_shape(int kind, float u, float v, float s)
+{
+    switch (kind) {
+    case SH_HEART: {
+        /* (x^2 + y^2 - 1)^3 - x^2 y^3 <= 0, y up. */
+        float x = u / s, yy = -v / s * 1.05f + 0.15f;
+        float q = x * x + yy * yy - 1;
+        return q * q * q - x * x * yy * yy * yy <= 0;
+    }
+    case SH_DROP: {
+        /* A round bottom with a point above it. */
+        if (u * u + v * v <= s * s) return true;
+        if (v >= 0 || v < -2.1f * s) return false;
+        float w = s * (v + 2.1f * s) / (2.1f * s);
+        return fabsf(u) <= w * 0.95f;
+    }
+    case SH_Z: {
+        /* Three strokes: top, the diagonal, the bottom. */
+        float th = 0.24f * s;
+        if (u < -s - th || u > s + th || v < -s - th || v > s + th) return false;
+        if (fabsf(v + s) <= th || fabsf(v - s) <= th) return fabsf(u) <= s;
+        float d = fabsf(u + v) * 0.7071f;   /* the line from top right to bottom left */
+        return d <= th;
+    }
+    case SH_BLUSH:
+        return u * u / (s * s) + v * v / (0.36f * s * s) <= 1;
+    }
+    return false;
+}
+
+static void shape_row(uint16_t *row, int rx0, int rx1, int y, int kind, float cx, float cy, float s, uint16_t color,
+                      uint8_t alpha)
+{
+    float top = cy - 2.3f * s - 1, bot = cy + 1.3f * s + 1;
+    if (y < top || y > bot) return;
+    int x0 = (int)floorf(cx - 1.4f * s - 1), x1 = (int)ceilf(cx + 1.4f * s + 1);
+    if (x0 < rx0) x0 = rx0;
+    if (x1 > rx1) x1 = rx1;
+    for (int x = x0; x <= x1; x++) {
+        int n = 0;
+        for (int k = 0; k < 4; k++) {
+            float u = (float)x + 0.25f + 0.5f * (k & 1) - cx, v = (float)y + 0.25f + 0.5f * (k >> 1) - cy;
+            n += in_shape(kind, u, v, s);
+        }
+        if (!n) continue;
+        int cov = n * 64 * alpha / 255;
+        if (kind == SH_BLUSH) cov /= 2;   /* a tint over the cheek */
+        row[x - rx0] = cov >= 255 ? color : mix565(row[x - rx0], color, cov);
+    }
+}
+
 static void draw_row(const buddy_avatar_t *a, uint16_t *row, int x0, int x1, int y)
 {
     const type_t *ty = &TYPES[a->type];
@@ -820,7 +1017,12 @@ static void draw_row(const buddy_avatar_t *a, uint16_t *row, int x0, int x1, int
         }
         disc_row(row, x0, x1, y, bx, by, 0.1f * R, 0.1f * R, rgb565(255, 90, 80));
     }
-    if (a->lid) {
+    if (a->eye_happy && !a->lid) {
+        /* ^^: arcs bowed upward. */
+        float th = 0.03f * R + 0.6f;
+        arc_row(row, x0, x1, y, a->eye_l[0], a->eye_l[1] + a->eye_a * 0.3f, a->eye_a, -a->eye_a * 0.6f, th, ink);
+        arc_row(row, x0, x1, y, a->eye_r[0], a->eye_r[1] + a->eye_a * 0.3f, a->eye_a, -a->eye_a * 0.6f, th, ink);
+    } else if (a->lid) {
         float th = 0.022f * R + 0.6f;
         arc_row(row, x0, x1, y, a->eye_l[0], a->eye_l[1], a->eye_a, a->eye_a * 0.5f, th, ink);
         arc_row(row, x0, x1, y, a->eye_r[0], a->eye_r[1], a->eye_a, a->eye_a * 0.5f, th, ink);
@@ -838,6 +1040,8 @@ static void draw_row(const buddy_avatar_t *a, uint16_t *row, int x0, int x1, int
     } else if (a->state != BUDDY_AV_SLEEPING) {
         arc_row(row, x0, x1, y, a->mouth_x, a->mouth_y, a->mouth_w, a->mouth_curve * 0.07f * R, 0.02f * R + 0.5f, ink);
     }
+    for (int i = 0; i < a->nshapes; i++) shape_row(row, x0, x1, y, a->shape[i].kind, a->shape[i].x, a->shape[i].y,
+                                                   a->shape[i].s, a->shape[i].color, a->shape[i].alpha);
 }
 
 void buddy_avatar_draw(const buddy_avatar_t *a, uint16_t *dst, int stride_px, int x0, int x1, int y0, int y1)

@@ -64,6 +64,26 @@ void buddy_avatar_set_calm(buddy_avatar_t *a, bool calm);
  * fast_alloc; the old ones are given to release. False if it couldn't. */
 bool buddy_avatar_move_tables(buddy_avatar_t *a, void *(*fast_alloc)(unsigned bytes), void (*release)(void *p));
 
+/* Faces it pulls when idle (the voice's states keep their own). A timed one
+ * (secs > 0) shows over the mood, which stays till changed. */
+typedef enum {
+    BUDDY_EXPR_NONE,
+    BUDDY_EXPR_HAPPY,       /* ^^ eyes, big smile, blush */
+    BUDDY_EXPR_LOVE,        /* happy, with hearts rising */
+    BUDDY_EXPR_SURPRISED,   /* wide eyes, an O mouth */
+    BUDDY_EXPR_SCARED,      /* wide eyes, a wobbling mouth, sweat */
+    BUDDY_EXPR_SAD,         /* frown, tears */
+    BUDDY_EXPR_SICK,        /* droopy eyes, queasy mouth, sweat */
+    BUDDY_EXPR_SLEEPY,      /* half-closed eyes */
+    BUDDY_EXPR_EATING,      /* chomping */
+    BUDDY_EXPR_YAWN,        /* eyes shut, mouth wide */
+    BUDDY_EXPR_BORED,       /* half eyes, flat mouth, looking away */
+    BUDDY_EXPR_COUNT
+} buddy_av_expr_t;
+void buddy_avatar_express(buddy_avatar_t *a, buddy_av_expr_t e, float secs);
+void buddy_avatar_set_mood(buddy_avatar_t *a, buddy_av_expr_t mood);
+buddy_av_expr_t buddy_avatar_expression(const buddy_avatar_t *a);   /* what it shows now */
+
 void buddy_avatar_step(buddy_avatar_t *a, float dt);
 
 /* Writes pixels [x0, x1] x [y0, y1] as native RGB565, stride_px apart. Outside

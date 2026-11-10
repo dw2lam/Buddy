@@ -66,7 +66,7 @@ Tested by driving the real UI with simulated touch and GPS, on the board:
 - [ ] Spotify remote: album art, track, play/pause, skip over the Web API
 - [ ] Real compass heading while standing still (needs a magnetometer, see below)
 - [ ] Editorial New and Neue Montreal, once their font files are here (`scripts/gen_fonts.py`)
-- [ ] Pet behaviours for the gadget (original, to be designed)
+- [x] Pet (2026-11-10, sim-tested; to try on the board): needs food/fun/energy/love that change with time (also while off, by the clock), saved in NVS; tap pets, double tap or Quick Actions Feed feeds, Play plays; sleeps 22:00-07:00 and naps when worn out (z's), woken by a touch; bubbles when a need runs low; handling: 6 quick shakes = sick, upside down/face down = scared then dizzy, picked up after a long rest = startled then glad, left alone = bored; expressions happy/love/surprised/scared/sad/sick/sleepy/eating/yawn/bored with hearts, z's, sweat, tears, blush (core/buddy_avatar); bench pet=, pet.skip=, pet.feed/play/tap
 - [ ] Glow at a steady 60 fps: rebuilt 2026-11-10 (whole rim every frame in one batched send, 1024 steps round, thin looks Comet/Sweep/Pulse/Wave capped at 12-24 px); sim-checked, fps on the board to measure
 - [ ] AirPlay 2 receiver, after [airplay-esp32](https://github.com/rbouteiller/airplay-esp32) (see Feature notes)
 - [ ] Weather: now and next hours on a face or app (see Feature notes)
