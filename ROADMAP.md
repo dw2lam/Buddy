@@ -63,7 +63,7 @@ Tested by driving the real UI with simulated touch and GPS, on the board:
 
 ## Backlog
 
-- [ ] Spotify remote: album art, track, play/pause, skip over the Web API
+- [ ] Spotify remote (built 2026-11-10, its own app; waiting on the user's Client ID to link): muse_spotify.c polls /v1/me/player every 2 s while open, album art ~300 px via the ROM TJpgDec, play/pause/next/previous/volume (Premium), refresh token rotated and saved by the UI task; linked once with scripts/spotify_auth.py (PKCE, loopback redirect, token sent over USB, never written to disk); the drawer scrolls for an 11th app
 - [ ] Real compass heading while standing still (needs a magnetometer, see below)
 - [ ] Editorial New and Neue Montreal, once their font files are here (`scripts/gen_fonts.py`)
 - [x] Pet (2026-11-10, sim-tested; to try on the board): needs food/fun/energy/love that change with time (also while off, by the clock), saved in NVS; tap pets, double tap or Quick Actions Feed feeds, Play plays; sleeps 22:00-07:00 and naps when worn out (z's), woken by a touch; bubbles when a need runs low; handling: 6 quick shakes = sick, upside down/face down = scared then dizzy, picked up after a long rest = startled then glad, left alone = bored; expressions happy/love/surprised/scared/sad/sick/sleepy/eating/yawn/bored with hearts, z's, sweat, tears, blush (core/buddy_avatar); bench pet=, pet.skip=, pet.feed/play/tap

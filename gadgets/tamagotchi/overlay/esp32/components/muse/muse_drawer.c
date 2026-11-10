@@ -86,22 +86,31 @@ static void add_icon(const muse_app_t *app, int x, int y)
     lv_obj_add_event_cb(b, on_icon, LV_EVENT_CLICKED, (void *)app);
 }
 
-/* Honeycomb rows of 3, 4 and 3: the widest row across the circle's middle. */
+/* Honeycomb rows of 3, 4 and 3: the widest row across the circle's middle.
+ * More apps than that go on below, rows of 4 and 3 in turn, and the grid
+ * scrolls up to them (pulled down at its top, it hands over to the face). */
 static void build_grid(void)
 {
     s_grid = lv_obj_create(s_tile);
     lv_obj_remove_style_all(s_grid);
     lv_obj_set_size(s_grid, lv_pct(100), lv_pct(100));
-    lv_obj_remove_flag(s_grid, LV_OBJ_FLAG_SCROLLABLE);
     int n = 0;
     const muse_app_t *apps = muse_apps(&n);
-    static const int ROWS[] = { 3, 4, 3 };
     int i = 0;
-    for (int r = 0; r < 3 && i < n; r++) {
-        int in_row = ROWS[r];
+    for (int r = 0; i < n; r++) {
+        int in_row = r % 2 ? 4 : 3;
+        if (in_row > n - i) in_row = n - i;   /* a last row short of apps, centred */
         for (int c = 0; c < in_row && i < n; c++, i++) {
             add_icon(&apps[i], (int)((c - (in_row - 1) / 2.0f) * PITCH_X), (r - 1) * PITCH_Y + 2);
         }
+    }
+    if (n > 10) {
+        lv_obj_set_scroll_dir(s_grid, LV_DIR_VER);
+        lv_obj_set_scrollbar_mode(s_grid, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_set_style_pad_bottom(s_grid, 120, 0);   /* the last row can come up to the middle */
+        lv_obj_add_flag(s_grid, LV_OBJ_FLAG_SCROLL_MOMENTUM);
+    } else {
+        lv_obj_remove_flag(s_grid, LV_OBJ_FLAG_SCROLLABLE);
     }
 }
 

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "muse_spotify.h"
 #include "muse_apps.h"
 #include "muse_map.h"
 #include "muse_weather.h"
@@ -816,6 +817,7 @@ static const muse_app_t APPS[] = {
     { .name = "Files", .glyph = &bui_glyph_folder, .icon = LV_SYMBOL_SD_CARD, .color = 0x636366, .build = files_build, .tick = files_tick },
     { .name = "Style", .glyph = &bui_glyph_palette, .icon = LV_SYMBOL_IMAGE, .color = 0xbf5af2, .open_only = open_appearance },
     { .name = "Settings", .glyph = &bui_glyph_gear, .icon = LV_SYMBOL_SETTINGS, .color = 0x636366, .open_only = open_settings },
+    { .name = "Spotify", .glyph = &bui_glyph_stream, .icon = LV_SYMBOL_AUDIO, .color = 0x1ed760, .build = muse_spotify_build, .tick = muse_spotify_app_tick, .close = muse_spotify_app_close },
 };
 
 const muse_app_t *muse_apps(int *count)

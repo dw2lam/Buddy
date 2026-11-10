@@ -313,6 +313,16 @@ def sun():
         line(d, [(x, y), (x2, y2)], 2.8)
     return im
 
+def stream():
+    # A play button with sound going out either side (generic, not any brand's mark).
+    im, d = canvas()
+    poly(d, [(19, 15), (19, 33), (33, 24)])
+    arc(d, 24, 24, 15, 140, 220, 3.2)
+    arc(d, 24, 24, 15, -40, 40, 3.2)
+    arc(d, 24, 24, 21, 145, 215, 3.2)
+    arc(d, 24, 24, 21, -35, 35, 3.2)
+    return im
+
 def food():
     im, d = canvas()
     circle(d, 18, 29, 11.5)
@@ -339,7 +349,7 @@ SMALL_PX = 28
 
 GLYPHS = [('mic', mic), ('notes', notes), ('music', music), ('map', maps), ('chat', chat),
           ('compass', compass), ('backtrack', backtrack), ('folder', folder), ('palette', palette),
-          ('gear', gear), ('weather', weather)]
+          ('gear', gear), ('weather', weather), ('stream', stream)]
 
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -362,7 +372,7 @@ def main():
     print('wrote', out)
     if len(sys.argv) > 1:
         # preview: each glyph on a coloured squircle, at 2x
-        cols = [0xff453a, 0xff9f0a, 0xff375f, 0x30d158, 0x5e5ce6, 0x0a84ff, 0x40c8e0, 0x636366, 0xbf5af2, 0x636366, 0x0a84ff]
+        cols = [0xff453a, 0xff9f0a, 0xff375f, 0x30d158, 0x5e5ce6, 0x0a84ff, 0x40c8e0, 0x636366, 0xbf5af2, 0x636366, 0x0a84ff, 0x1ed760]
         D = 76 * 2
         sheet = Image.new('RGB', (len(small) * (D + 16) + 16, D + 32), (0, 0, 0))
         for i, (n, im) in enumerate(small[:len(GLYPHS)]):
