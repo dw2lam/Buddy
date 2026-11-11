@@ -130,7 +130,8 @@ void muse_charge_tick(void)
     if (now < next) return;
     next = now + 500000;
     muse_power_t p = muse_state_power();
-    bool charging = s_sim >= 0 || (p.charging && p.battery_pct >= 0);
+    /* On USB with the battery seen: charging, or full and topped off (shown too). */
+    bool charging = s_sim >= 0 || (p.usb && p.battery_pct >= 0);
     int pct = s_sim >= 0 ? s_sim : p.battery_pct;
     int mw = s_sim >= 0 ? (s_sim < 90 ? 2100 : -2) : p.charge_mw;   /* the bench's: as a phone charger */
     bool dim = muse_ui_dim();
@@ -174,7 +175,8 @@ void muse_charge_tick(void)
     if (charging && mw != s_shown_mw) {
         s_shown_mw = mw;
         char b[48];
-        if (mw > 0) snprintf(b, sizeof(b), "%d%%  \xC2\xB7  ~%d.%d W", pct, mw / 1000, mw % 1000 / 100);
+        if (s_sim < 0 && !p.charging) snprintf(b, sizeof(b), "%d%%  \xC2\xB7  Charged", pct);
+        else if (mw > 0) snprintf(b, sizeof(b), "%d%%  \xC2\xB7  ~%d.%d W", pct, mw / 1000, mw % 1000 / 100);
         else if (mw == -2) snprintf(b, sizeof(b), "%d%%  \xC2\xB7  Topping up", pct);
         else snprintf(b, sizeof(b), "%d%%  \xC2\xB7  Charging", pct);
         lv_label_set_text(s_info, b);
