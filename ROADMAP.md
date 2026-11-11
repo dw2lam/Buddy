@@ -63,6 +63,7 @@ Tested by driving the real UI with simulated touch and GPS, on the board:
 
 ## Backlog
 
+- [ ] Battery % while charging (2026-11-11): the voltage estimate (less 80 mV) will run ahead near the top, where the charger holds 4.2 V and the current tapers. First 42 min of a charge from empty logged in .work/battery/charge-from-empty-2026-11-11.csv (t s, vbat mV, status2, gauge %): 200 mA constant current, 3.629 V to 3.812 V, gauge 7 to 27. Finish: log a whole charge to "done" (.work/battery/chglog.sh) for the capacity and a charging curve, or count charge from the 200 mA setting; ask the user for the mAh printed on the cell.
 - [ ] Spotify remote (built 2026-11-10, its own app; waiting on the user's Client ID to link): muse_spotify.c polls /v1/me/player every 2 s while open, album art ~300 px via the ROM TJpgDec, play/pause/next/previous/volume (Premium), refresh token rotated and saved by the UI task; linked once with scripts/spotify_auth.py (PKCE, loopback redirect, token sent over USB, never written to disk); the drawer scrolls for an 11th app
 - [ ] Real compass heading while standing still (needs a magnetometer, see below)
 - [ ] Editorial New and Neue Montreal, once their font files are here (`scripts/gen_fonts.py`)
