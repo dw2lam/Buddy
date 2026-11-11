@@ -54,6 +54,20 @@ void muse_charge_build(lv_obj_t *face)
 
 void muse_charge_simulate(int pct) { s_sim = pct; }
 
+lv_obj_t *muse_charge_info(void) { return s_info; }
+
+/* The home screen's rim while it charges: the style (MUSE_CHARGE_WAVES or
+ * _BAR) and the level, or 0 for none (not charging, Off, dozing, or the
+ * full-screen view up). */
+int muse_charge_home_rim(int *pct)
+{
+    if (!s_was || muse_ui_dim() || muse_charge_view_showing()) return 0;
+    int style = muse_settings_charge_view();
+    if (style == MUSE_CHARGE_OFF) return 0;
+    *pct = s_shown_pct < 0 ? 0 : s_shown_pct;
+    return style;
+}
+
 bool muse_charge_showing(void) { return s_was; }
 
 static void colours(bool dim)
@@ -107,7 +121,7 @@ void muse_charge_tick(void)
     if (edit != hid) {
         hid = edit;
         bool show = !edit && s_was;
-        lv_obj_set_flag(s_arc, LV_OBJ_FLAG_HIDDEN, !show);
+        lv_obj_set_flag(s_arc, LV_OBJ_FLAG_HIDDEN, !show || muse_settings_charge_view() != MUSE_CHARGE_OFF);
         lv_obj_set_flag(s_info, LV_OBJ_FLAG_HIDDEN, !show || muse_ui_dim());
     }
     if (edit) return;
@@ -121,8 +135,9 @@ void muse_charge_tick(void)
     int mw = s_sim >= 0 ? (s_sim < 90 ? 2100 : -2) : p.charge_mw;   /* the bench's: as a phone charger */
     bool dim = muse_ui_dim();
     if (charging && !s_was) {
-        /* Plugged in: the ring sweeps up to the level. */
-        lv_obj_remove_flag(s_arc, LV_OBJ_FLAG_HIDDEN);
+        /* Plugged in: the ring sweeps up to the level (the plain ring, with the
+         * charging screen Off: else the rim glows instead, muse_ui). */
+        lv_obj_set_flag(s_arc, LV_OBJ_FLAG_HIDDEN, muse_settings_charge_view() != MUSE_CHARGE_OFF);
         lv_obj_remove_flag(s_info, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_foreground(s_arc);
         lv_obj_move_foreground(s_info);
@@ -143,6 +158,7 @@ void muse_charge_tick(void)
             lv_obj_add_flag(s_arc, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_info, LV_OBJ_FLAG_HIDDEN);
     } else if (charging) {
+        lv_obj_set_flag(s_arc, LV_OBJ_FLAG_HIDDEN, muse_settings_charge_view() != MUSE_CHARGE_OFF);
         if (pct != s_shown_pct) {
             lv_arc_set_value(s_arc, (int16_t)pct);
             s_shown_pct = pct;

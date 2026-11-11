@@ -220,6 +220,8 @@ static int pct_from_mv(int mv)
     return 100;
 }
 
+static inline bool usb_power(uint8_t s1) { return s1 & (1u << 5); }
+
 esp_err_t buddy_power_read_power(buddy_power_t *out)
 {
     uint8_t s1, s2, pct, hi, lo;
@@ -247,10 +249,15 @@ esp_err_t buddy_power_read_power(buddy_power_t *out)
     if (battery && out->battery_mv > 3000 && out->battery_mv < 4500) {
         float mv = (float)out->battery_mv - (out->charging ? 80.0f : 0.0f);
         mv_s = mv_s > 0 ? mv_s + (mv - mv_s) * 0.15f : mv;
-        out->battery_pct = pct_from_mv((int)mv_s);
+        int by_volts = pct_from_mv((int)mv_s), gauge = out->battery_pct;
+        /* The gauge once it agrees with the voltage (a full charge teaches
+         * it), else the voltage's word. */
+        out->battery_pct = gauge > 0 && gauge - by_volts < 20 && by_volts - gauge < 20 ? gauge : by_volts;
     } else if (!battery) {
         mv_s = 0;
     }
+    /* The charger finished (CV reached, the current tapered off): full. */
+    if (battery && usb_power(s1) && (s2 & 0x7) == 4) out->battery_pct = 100;
     /* Status2 bits[2:0]: 2 constant current, 3 constant voltage. */
     out->charge_mw = -1;
     uint8_t icc;

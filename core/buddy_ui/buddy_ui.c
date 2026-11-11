@@ -120,7 +120,7 @@ const char *bui_glow_style_name(int style)
 
 const char *bui_glow_palette_name(int palette)
 {
-    static const char *const NAMES[] = { "Accent", "Vivid", "Mono", "Ocean", "Sunset" };
+    static const char *const NAMES[] = { "Accent", "Vivid", "Mono", "Ocean", "Sunset", "Green" };
     return NAMES[palette >= 0 && palette < BUI_GLOW_PALETTE_COUNT ? palette : 0];
 }
 

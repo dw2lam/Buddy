@@ -29,7 +29,7 @@
 typedef enum { BUI_GLOW_OFF, BUI_GLOW_LISTEN, BUI_GLOW_THINK, BUI_GLOW_SPEAK } bui_glow_mode_t;
 typedef enum { BUI_GLOW_FLOW, BUI_GLOW_BEAM, BUI_GLOW_COMET, BUI_GLOW_SWEEP, BUI_GLOW_PULSE, BUI_GLOW_WAVE,
                BUI_GLOW_STYLE_COUNT } bui_glow_style_t;
-typedef enum { BUI_GLOW_ACCENT, BUI_GLOW_VIVID, BUI_GLOW_MONO, BUI_GLOW_OCEAN, BUI_GLOW_SUNSET,
+typedef enum { BUI_GLOW_ACCENT, BUI_GLOW_VIVID, BUI_GLOW_MONO, BUI_GLOW_OCEAN, BUI_GLOW_SUNSET, BUI_GLOW_GREEN,
                BUI_GLOW_PALETTE_COUNT } bui_glow_palette_t;
 typedef struct bui_glow bui_glow_t;
 void bui_glow_set(bui_glow_t *g, bui_glow_mode_t mode, float level, uint32_t accent);
@@ -74,6 +74,7 @@ struct bui_glow {
     float pos[CURRENTS], speed[CURRENTS], width[CURRENTS], amp[CURRENTS];
     float beam;                         /* the beam's head, in turns */
     float sweep;                        /* Sweep's and Wave's turn of the palette, in turns */
+    float arc;                          /* lit this far round (bui_glow_set_arc) */
     float wave_ph[3];                   /* Wave's ripples */
     bool lit;
     /* per frame, per angle */
@@ -126,6 +127,7 @@ static void palette_colours(bui_glow_t *g)
         [BUI_GLOW_MONO] = { 0xffffff, 0xaab0bd, 0x7d8494 },
         [BUI_GLOW_OCEAN] = { 0x12b8ff, 0x1f5dff, 0x2fe0c4 },
         [BUI_GLOW_SUNSET] = { 0xff7a1f, 0xff3b6b, 0xffc93d },
+        [BUI_GLOW_GREEN] = { 0x30d158, 0x1fae55, 0x8ef5a8 },
     };
     if (g->palette == BUI_GLOW_ACCENT) {
         float h, s, v;
@@ -189,6 +191,7 @@ bui_glow_t *bui_glow_create(int d)
     }
     g->half = 2;
     g->spread = 1;
+    g->arc = 1;
     g->accent = 0x0a84ff;
     palette_colours(g);
     memcpy(g->cur, g->rgb, sizeof(g->rgb));
@@ -201,6 +204,8 @@ void bui_glow_set_look(bui_glow_t *g, bui_glow_style_t style, bui_glow_palette_t
     g->palette = palette < BUI_GLOW_PALETTE_COUNT ? palette : BUI_GLOW_ACCENT;
     palette_colours(g);
 }
+
+void bui_glow_set_arc(bui_glow_t *g, float frac) { g->arc = frac < 0 ? 0 : frac > 1 ? 1 : frac; }
 
 void bui_glow_set(bui_glow_t *g, bui_glow_mode_t mode, float level, uint32_t accent)
 {
@@ -362,6 +367,13 @@ static float build(bui_glow_t *g, int i0, int i1, int unused)
         } else {
             look_at(g, a, col, &lum, &reach);
         }
+        /* Past the level (a charge): a faint track, the edge soft over ~1 % of a turn. */
+        float kept = 1;
+        if (g->arc < 1) {
+            float past = (a - g->arc) / 0.012f;
+            kept = past <= 0 ? 1 : past >= 1 ? 0 : 1 - past;
+            lum = lum * 1.3f * kept + 0.07f * fminf(g->energy / 0.4f, 1.0f) * (1 - kept);   /* the lit part bolder */
+        }
         /* Bright where light piles up, whitening a touch at the hottest. */
         float wht = lum > 1 ? fminf((lum - 1) * 0.6f, 0.5f) : 0;
         float bright = fminf(lum, 1.0f);
@@ -370,7 +382,8 @@ static float build(bui_glow_t *g, int i0, int i1, int unused)
         g->g_[i] = (uint16_t)col[1];
         g->b_[i] = (uint16_t)col[2];
         if (older) reach = 6 + (GLOW_BAND - 8) * fminf(0.25f + 0.85f * lum, 1.0f);
-        if (reach > cap) reach = cap;
+        if (g->arc < 1) reach = fmaxf(reach, 16) * kept + 3 * (1 - kept);   /* a charge: a solid band */
+        if (reach > (g->arc < 1 ? 18 : cap)) reach = g->arc < 1 ? 18 : cap;
         if (reach < 2) reach = 2;
         if (reach > reach_max) reach_max = reach;
         g->inv[i] = (uint16_t)(255.0f * 256.0f / reach);

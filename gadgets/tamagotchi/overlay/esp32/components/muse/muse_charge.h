@@ -7,3 +7,7 @@ void muse_charge_tick(void);           /* each frame: cheap unless something cha
 void muse_charge_simulate(int pct);
 #include <stdbool.h>
 bool muse_charge_showing(void);         /* charging: its line takes the weather's place */    /* bench: -1 back to the real battery, else charging at pct */
+/* The home rim while charging: the charging screen's style, or 0 (muse_ui). */
+int muse_charge_home_rim(int *pct);
+/* The level-and-power words under Muse while charging (the glow keeps off them). */
+lv_obj_t *muse_charge_info(void);

@@ -36,7 +36,7 @@ typedef enum {
 /* The voice glow's look and colours (bui_glow_*). */
 typedef enum { BUI_GLOW_FLOW, BUI_GLOW_BEAM, BUI_GLOW_COMET, BUI_GLOW_SWEEP, BUI_GLOW_PULSE, BUI_GLOW_WAVE,
                BUI_GLOW_STYLE_COUNT } bui_glow_style_t;
-typedef enum { BUI_GLOW_ACCENT, BUI_GLOW_VIVID, BUI_GLOW_MONO, BUI_GLOW_OCEAN, BUI_GLOW_SUNSET,
+typedef enum { BUI_GLOW_ACCENT, BUI_GLOW_VIVID, BUI_GLOW_MONO, BUI_GLOW_OCEAN, BUI_GLOW_SUNSET, BUI_GLOW_GREEN,
                BUI_GLOW_PALETTE_COUNT } bui_glow_palette_t;
 
 typedef struct {
@@ -161,6 +161,9 @@ typedef struct bui_glow bui_glow_t;
 bui_glow_t *bui_glow_create(int diameter);
 void bui_glow_set(bui_glow_t *g, bui_glow_mode_t mode, float level, uint32_t accent);
 void bui_glow_set_look(bui_glow_t *g, bui_glow_style_t style, bui_glow_palette_t palette);
+/* Light only the rim from the top, clockwise, this far round (0..1; 1 the whole
+ * of it): a charge level. The rest keeps a faint track. */
+void bui_glow_set_arc(bui_glow_t *g, float frac);
 const char *bui_glow_style_name(int style);
 const char *bui_glow_palette_name(int palette);
 /* Advances it; true while there is anything lit (or it just went dark). */
