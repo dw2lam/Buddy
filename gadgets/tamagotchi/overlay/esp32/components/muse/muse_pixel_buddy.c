@@ -83,18 +83,20 @@ bool muse_pixel_smooth(void) { return !s_classic && s_av; }
 #define LCD_GHOST 0xa6b18b   /* the faint shadow an LCD's dots cast on the paper */
 #define LCD_CELL 12          /* screen pixels a dot of the matrix takes, gap included */
 #define LCD_GAP 2
+#define BLK_CELL 10          /* a cube's face, in screen pixels */
 
 static int s_look;
 
 void muse_pixel_bbox(int *x0, int *y0, int *x1, int *y1)
 {
     buddy_avatar_bbox(s_av, x0, y0, x1, y1);
-    if (s_look == MUSE_LOOK_LCD) {
-        /* Whole dots, and their shadows. */
-        *x0 = *x0 / LCD_CELL * LCD_CELL - LCD_CELL;
-        *y0 = *y0 / LCD_CELL * LCD_CELL - LCD_CELL;
-        *x1 = *x1 / LCD_CELL * LCD_CELL + 2 * LCD_CELL;
-        *y1 = *y1 / LCD_CELL * LCD_CELL + 2 * LCD_CELL;
+    if (s_look == MUSE_LOOK_LCD || s_look == MUSE_LOOK_BLOCKS) {
+        /* Whole cells, and the LCD's shadows. */
+        int c = s_look == MUSE_LOOK_LCD ? LCD_CELL : BLK_CELL;
+        *x0 = *x0 / c * c - c;
+        *y0 = *y0 / c * c - c;
+        *x1 = *x1 / c * c + 2 * c;
+        *y1 = *y1 / c * c + 2 * c;
         if (*x0 < 0) *x0 = 0;
         if (*y0 < 0) *y0 = 0;
         if (*x1 > s_size - 1) *x1 = s_size - 1;
@@ -267,7 +269,10 @@ void muse_pixel_set_look(int look) { s_look = look; }
 int muse_pixel_look(void) { return s_look; }
 
 
-uint16_t muse_pixel_bg565(void) { return s_look == MUSE_LOOK_LCD ? RGB565(LCD_PAPER) : 0; }
+static uint32_t s_bg;
+
+void muse_pixel_set_bg(uint32_t rgb) { s_bg = rgb; }
+uint16_t muse_pixel_bg565(void) { return s_look == MUSE_LOOK_NONE || s_look == MUSE_LOOK_PHOSPHOR ? 0 : RGB565(s_bg); }
 
 static inline int lum565(uint16_t c)
 {
@@ -319,7 +324,7 @@ static inline uint8_t dot_class(uint16_t c)
 static void lcd(uint16_t *dst, int stride_px, int x0, int x1, int y0, int y1)
 {
     const int C = LCD_CELL, D = LCD_CELL - LCD_GAP, SH = 3;
-    uint16_t paper = RGB565(LCD_PAPER), ink = RGB565(LCD_INK), ghost = RGB565(LCD_GHOST);
+    uint16_t paper = RGB565(s_bg), ink = RGB565(LCD_INK), ghost = RGB565(LCD_GHOST);
     /* The call's dots, one more round them for the shadows, and one more
      * again for telling an edge. */
     int cx0 = x0 / C - 1, cx1 = x1 / C, cy0 = y0 / C - 1, cy1 = y1 / C;
@@ -384,11 +389,84 @@ static void lcd(uint16_t *dst, int stride_px, int x0, int x1, int y0, int y1)
     heap_caps_free(line);
 }
 
+/*
+ * Blocks: Muse sampled once a cell and each cell drawn as a cube's face in
+ * that colour: a lit edge top and left, a shaded one bottom and right, and a
+ * grain that varies a little from cube to cube. The sky behind.
+ */
+static inline uint16_t shade565(uint16_t c, int k)   /* k/256, may brighten */
+{
+    int r = (c >> 11 & 0x1f) * k >> 8, g = (c >> 5 & 0x3f) * k >> 8, b = (c & 0x1f) * k >> 8;
+    if (r > 31) r = 31;
+    if (g > 63) g = 63;
+    if (b > 31) b = 31;
+    return (uint16_t)(r << 11 | g << 5 | b);
+}
+
+static void blocks(uint16_t *dst, int stride_px, int x0, int x1, int y0, int y1)
+{
+    const int C = BLK_CELL;
+    uint16_t sky = RGB565(s_bg);
+    int cx0 = x0 / C, cx1 = x1 / C, cy0 = y0 / C, cy1 = y1 / C;
+    int ncx = cx1 - cx0 + 1, ncy = cy1 - cy0 + 1, rw = ncx * C;
+    uint16_t *cell = heap_caps_malloc((size_t)(ncx * ncy + rw) * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!cell) {
+        for (int y = y0; y <= y1; y++)
+            for (int x = 0; x <= x1 - x0; x++) dst[(y - y0) * stride_px + x] = sky;
+        return;
+    }
+    uint16_t *line = cell + ncx * ncy;
+    int lim = s_size - 1;
+    for (int j = 0; j < ncy; j++) {
+        uint16_t *c = cell + j * ncx;
+        int sy = (cy0 + j) * C + C / 2;
+        for (int i = 0; i < ncx; i++) c[i] = 0;
+        if (sy > lim) continue;
+        int sx0 = cx0 * C, sx1 = sx0 + rw - 1;
+        if (sx1 > lim) sx1 = lim;
+        memset(line, 0, (size_t)rw * 2);
+        draw_raw(line, rw, sx0, sx1, sy, sy);
+        for (int i = 0; i < ncx; i++) {
+            int sx = i * C + C / 2;
+            if (sx0 + sx > sx1) continue;
+            uint16_t v = line[sx];
+            int l = lum565(v);
+            if (l < 8) continue;   /* the sky */
+            /* Darker marks (eyes, mouth) go darker still, so they read. */
+            if (l < 40) v = shade565(v, 128);
+            uint32_t h = (uint32_t)(cx0 + i) * 73856093u ^ (uint32_t)(cy0 + j) * 19349663u;
+            c[i] = shade565(v, 236 + (int)(h >> 7 & 31));   /* the grain: 0.92..1.04 */
+            if (!c[i]) c[i] = 1;
+        }
+    }
+    for (int y = y0; y <= y1; y++) {
+        uint16_t *row = dst + (y - y0) * stride_px;
+        int j = y / C - cy0, iy = y % C;
+        const uint16_t *c = cell + j * ncx;
+        for (int x = x0; x <= x1; x++) {
+            int i = x / C - cx0, ix = x % C;
+            uint16_t v = c[i];
+            if (!v) {
+                row[x - x0] = sky;
+            } else if (ix >= C - 2 || iy >= C - 2) {
+                row[x - x0] = shade565(v, 150);   /* the shaded edge */
+            } else if (ix < 2 || iy < 2) {
+                row[x - x0] = shade565(v, 330);   /* the lit one */
+            } else {
+                row[x - x0] = v;
+            }
+        }
+    }
+    heap_caps_free(cell);
+}
+
 void muse_pixel_scale(uint16_t *dst, int stride_px, int x0, int x1, int y0, int y1)
 {
     int64_t t0 = esp_timer_get_time();
     if (s_look == MUSE_LOOK_LCD) {
         lcd(dst, stride_px, x0, x1, y0, y1);
+    } else if (s_look == MUSE_LOOK_BLOCKS) {
+        blocks(dst, stride_px, x0, x1, y0, y1);
     } else {
         draw_raw(dst, stride_px, x0, x1, y0, y1);
         if (s_look == MUSE_LOOK_PHOSPHOR) phosphor(dst, stride_px, x0, x1, y0, y1);

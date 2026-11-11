@@ -97,6 +97,21 @@ static const bui_theme_t THEMES[] = {
         .home = BUI_HOME_POCKET,
         .glow_style = BUI_GLOW_PULSE, .glow_palette = BUI_GLOW_MONO,
     },
+    {
+        /* A world of cubes: stone-grey panels, square everything, grass green. */
+        .name = "Blocks",
+        .background = 0x000000, .grouped = 0x2e2e2e, .grouped_pressed = 0x4a4a4a,
+        .label = 0xffffff, .secondary_label = 0xa8a8a8, .tertiary_label = 0x6e6e6e,
+        .separator = 0x3c3c3c, .fill = 0x4a4a4a,
+        .red = 0xe8262a, .orange = 0xd9822b, .green = 0x6bb33c, .blue = 0x3d8bff,
+        .tint_name = "Grass", .tint = 0x6bb33c,
+        .radius_row = 0, .radius_control = 0,
+        .icon_shape = BUI_ICON_SQUARE,
+        .family = 0,
+        .push_ms = 160, .press_ms = 60,
+        .home = BUI_HOME_BLOCKS,
+        .glow_style = BUI_GLOW_SWEEP, .glow_palette = BUI_GLOW_GREEN,
+    },
 };
 #define THEME_COUNT (int)(sizeof(THEMES) / sizeof(THEMES[0]))
 
@@ -156,7 +171,7 @@ const char *bui_glow_palette_name(int palette)
 
 const char *bui_home_name(int home)
 {
-    static const char *const NAMES[] = { "Classic", "Minimal", "Glow", "Field", "Pocket" };
+    static const char *const NAMES[] = { "Classic", "Minimal", "Glow", "Field", "Pocket", "Blocks" };
     return NAMES[home >= 0 && home < BUI_HOME_COUNT ? home : 0];
 }
 int bui_family_count(void) { return FAMILY_COUNT; }

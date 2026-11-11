@@ -2683,7 +2683,7 @@ index da6acf0..6fbddc2 100644
 +int muse_settings_charge_view(void);   /* 0 off, 1 waves, 2 glow bar */
 +void muse_settings_set_charge_view(int style);
 diff --git a/esp32/components/muse/muse_settings_ui.c b/esp32/components/muse/muse_settings_ui.c
-index 20c46d3..7d22e38 100644
+index 20c46d3..ce8fce9 100644
 --- a/esp32/components/muse/muse_settings_ui.c
 +++ b/esp32/components/muse/muse_settings_ui.c
 @@ -14,6 +14,12 @@
@@ -3513,8 +3513,8 @@ index 20c46d3..7d22e38 100644
 +        choice_row(list, muse_font(20), bui_theme_name(i), i == muse_settings_theme(), on_theme, i);
 +    }
 +    note(list, "Home");
-+    static const char *const HOMES[] = { "Theme", "Classic", "Minimal", "Glow", "Field", "Pocket" };
-+    bui_picker(list, HOMES, 6, muse_settings_home(), on_home, NULL);
++    static const char *const HOMES[] = { "Theme", "Classic", "Minimal", "Glow", "Field", "Pocket", "Blocks" };
++    bui_picker(list, HOMES, 7, muse_settings_home(), on_home, NULL);
 +    note(list, "Glow");
 +    static const char *const GLOWS[] = { "Theme", "Flow", "Beam", "Comet", "Sweep", "Pulse", "Wave" };
 +    bui_picker(list, GLOWS, 7, muse_settings_glow_style(), on_glow_style, NULL);
@@ -3670,7 +3670,7 @@ index 79930f4..6e3959e 100644
  
  void muse_state_init(void);
 diff --git a/esp32/components/muse/muse_ui.c b/esp32/components/muse/muse_ui.c
-index 2d617ea..dab3af1 100644
+index 2d617ea..9ca9f74 100644
 --- a/esp32/components/muse/muse_ui.c
 +++ b/esp32/components/muse/muse_ui.c
 @@ -14,6 +14,28 @@
@@ -4848,7 +4848,7 @@ index 2d617ea..dab3af1 100644
  void muse_ui_bench_page(bool settings)
  {
      s_bench_page = settings ? 1 : 0;   /* applied in the LVGL task */
-@@ -2088,13 +2682,341 @@ void muse_ui_request_snapshot(void)
+@@ -2088,13 +2682,346 @@ void muse_ui_request_snapshot(void)
      s_snapshot = true;
  }
  
@@ -4961,15 +4961,20 @@ index 2d617ea..dab3af1 100644
 +    lv_obj_set_flag(s_wx_box, LV_OBJ_FLAG_HIDDEN, !ic);
 +}
 +
-+/* Field and Pocket: their decoration (muse_retro.c), Muse restyled to match,
++/* Field, Pocket and Blocks: their decoration (muse_retro.c), Muse restyled to match,
 + * and the face's background and words in the look's colours. */
 +static void update_retro(int home, float now)
 +{
++    static uint32_t bg_shown;
 +    int look = muse_retro_tick(home, s_dim, s_edit, now);
-+    if (look == muse_pixel_look()) return;
++    uint32_t bg = muse_retro_bg(look);   /* the sky changes at dusk and dawn */
++    if (look == muse_pixel_look() && bg == bg_shown) return;
++    bg_shown = bg;
++    muse_retro_raise(s_canvas);
 +    muse_pixel_set_look(look);
++    muse_pixel_set_bg(bg);
 +    bool lcd = look == MUSE_LOOK_LCD;
-+    lv_obj_set_style_bg_color(s_face, lv_color_hex(lcd ? MUSE_LCD_PAPER : 0x000000), 0);
++    lv_obj_set_style_bg_color(s_face, lv_color_hex(bg), 0);
 +    uint32_t words = lcd ? MUSE_LCD_INK : COLOR_CAPTION;
 +    if (s_caption_lbl) lv_obj_set_style_text_color(s_caption_lbl, lv_color_hex(words), 0);
 +    if (s_reply_lbl) lv_obj_set_style_text_color(s_reply_lbl, lv_color_hex(words), 0);
@@ -5049,9 +5054,9 @@ index 2d617ea..dab3af1 100644
 +    update_retro(home, now);
 +
 +    /* Charging, the rim glows to the level in the charging screen's style
-+     * (not round an LCD's paper). */
++     * (not round an LCD's paper or the Blocks sky). */
 +    int cpct = 0;
-+    int cstyle = s_edit || home == BUI_HOME_POCKET ? 0 : muse_charge_home_rim(&cpct);
++    int cstyle = s_edit || home == BUI_HOME_POCKET || home == BUI_HOME_BLOCKS ? 0 : muse_charge_home_rim(&cpct);
 +    /* Glow: made the first time it's wanted, then kept (about 0.8 MB of PSRAM). */
 +    if ((home == BUI_HOME_GLOW || cstyle) && !s_glow) {
 +        s_glow = bui_glow_create(s_w < s_h ? s_w : s_h);
@@ -5192,7 +5197,7 @@ index 2d617ea..dab3af1 100644
      }
  #endif
      update_control_hints(muse_state_mode(NULL));
-@@ -2116,9 +3038,25 @@ static void frame_tick(lv_timer_t *timer)
+@@ -2116,9 +3043,25 @@ static void frame_tick(lv_timer_t *timer)
          }
          s_last_mode = mode;
      }
@@ -5218,7 +5223,7 @@ index 2d617ea..dab3af1 100644
  #if CONFIG_MUSE_VIDEO
      if (muse_video_tick()) {
          muse_menu_close();
-@@ -2133,11 +3071,14 @@ static void frame_tick(lv_timer_t *timer)
+@@ -2133,11 +3076,14 @@ static void frame_tick(lv_timer_t *timer)
      if (s_image_dsc.data) {
          return;   /* the image covers the face */
      }
@@ -5236,7 +5241,7 @@ index 2d617ea..dab3af1 100644
  
      /* Fast attack, slow release keeps the mouth and meter lively but readable. */
      float level = muse_state_level();
-@@ -2156,11 +3097,14 @@ static void frame_tick(lv_timer_t *timer)
+@@ -2156,11 +3102,14 @@ static void frame_tick(lv_timer_t *timer)
      };
      if (!muse_board->epaper || mode != s_last_epaper_pose) {
          muse_pixel_render(&pose);
@@ -5251,7 +5256,7 @@ index 2d617ea..dab3af1 100644
  }
  
  esp_err_t muse_ui_start(void)
-@@ -2207,11 +3151,29 @@ esp_err_t muse_ui_start(void)
+@@ -2207,11 +3156,29 @@ esp_err_t muse_ui_start(void)
      build_screen();
      if (s_settings) {
          muse_settings_ui_build(s_settings);
@@ -5281,7 +5286,7 @@ index 2d617ea..dab3af1 100644
      s_ready = true;
      muse_board->display_unlock();
  
-@@ -2219,6 +3181,18 @@ esp_err_t muse_ui_start(void)
+@@ -2219,6 +3186,18 @@ esp_err_t muse_ui_start(void)
      return ESP_OK;
  }
  
@@ -5300,7 +5305,7 @@ index 2d617ea..dab3af1 100644
  void muse_ui_show_face(void)
  {
      if (!s_tv) {
-@@ -2229,6 +3203,69 @@ void muse_ui_show_face(void)
+@@ -2229,6 +3208,69 @@ void muse_ui_show_face(void)
      lv_tileview_set_tile(s_tv, s_face, muse_board->epaper ? LV_ANIM_OFF : LV_ANIM_ON);
  }
  
@@ -5370,7 +5375,7 @@ index 2d617ea..dab3af1 100644
  void muse_ui_set_swipe_enabled(bool enabled)
  {
      if (!s_tv) {
-@@ -2240,6 +3277,11 @@ void muse_ui_set_swipe_enabled(bool enabled)
+@@ -2240,6 +3282,11 @@ void muse_ui_set_swipe_enabled(bool enabled)
      s_next_settings_tick = 0;
  }
  
