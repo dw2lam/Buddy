@@ -34,6 +34,7 @@ typedef enum {
     BUI_HOME_FIELD,     /* a wrist computer's green tube: tabs, phosphor, a status bar */
     BUI_HOME_POCKET,    /* a 90s pocket pet's LCD: ink dots on paper, care icons */
     BUI_HOME_BLOCKS,    /* a world of cubes: blocky Muse on the grass, a hotbar of care */
+    BUI_HOME_REDLINE,   /* a street racer's dash at night: rev counter, neon road, gauges */
     BUI_HOME_COUNT
 } bui_home_t;
 /* The voice glow's look and colours (bui_glow_*). */

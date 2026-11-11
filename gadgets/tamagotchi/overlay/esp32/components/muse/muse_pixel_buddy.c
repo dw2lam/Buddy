@@ -101,6 +101,9 @@ void muse_pixel_bbox(int *x0, int *y0, int *x1, int *y1)
         if (*y0 < 0) *y0 = 0;
         if (*x1 > s_size - 1) *x1 = s_size - 1;
         if (*y1 > s_size - 1) *y1 = s_size - 1;
+    } else if (s_look == MUSE_LOOK_STREAK) {
+        /* Its trails, behind it to the left. */
+        *x0 = *x0 > 96 ? *x0 - 96 : 0;
     }
 }
 
@@ -460,6 +463,42 @@ static void blocks(uint16_t *dst, int stride_px, int x0, int x1, int y0, int y1)
     heap_caps_free(cell);
 }
 
+/*
+ * Streak: Muse going right at speed, its colours trailing off to the left in
+ * lines, neon-tinted, cyan and pink by turns. Each row from the right: the
+ * last colour of Muse seen, fading a pixel at a time.
+ */
+static volatile int s_streak = 236;
+
+void muse_pixel_set_streak(int k) { s_streak = k < 0 ? 0 : k > 252 ? 252 : k; }
+
+static void streak(uint16_t *dst, int stride_px, int x0, int x1, int y0, int y1)
+{
+    int k = s_streak;
+    if (!k) return;
+    for (int y = y0; y <= y1; y++) {
+        if (y % 6 >= 3) continue;   /* lines, not a smear */
+        bool pink = (y / 6) & 1;
+        int tr = pink ? 0xff : 0x18, tg = pink ? 0x2d : 0xe0, tb = pink ? 0x7a : 0xff;
+        uint16_t *row = dst + (y - y0) * stride_px;
+        int cr = 0, cg = 0, cb = 0, f = 0;
+        for (int x = x1 - x0; x >= 0; x--) {
+            uint16_t c = row[x];
+            if (c) {
+                cr = (c >> 11 & 0x1f) << 3;
+                cg = (c >> 5 & 0x3f) << 2;
+                cb = (c & 0x1f) << 3;
+                f = 256;
+                continue;
+            }
+            if (f < 8) continue;
+            f = f * k >> 8;
+            int r = (cr + tr) * f >> 9, g = (cg + tg) * f >> 9, b = (cb + tb) * f >> 9;
+            row[x] = (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3));
+        }
+    }
+}
+
 void muse_pixel_scale(uint16_t *dst, int stride_px, int x0, int x1, int y0, int y1)
 {
     int64_t t0 = esp_timer_get_time();
@@ -470,6 +509,7 @@ void muse_pixel_scale(uint16_t *dst, int stride_px, int x0, int x1, int y0, int 
     } else {
         draw_raw(dst, stride_px, x0, x1, y0, y1);
         if (s_look == MUSE_LOOK_PHOSPHOR) phosphor(dst, stride_px, x0, x1, y0, y1);
+        else if (s_look == MUSE_LOOK_STREAK) streak(dst, stride_px, x0, x1, y0, y1);
     }
     s_draw_us += (uint32_t)(esp_timer_get_time() - t0);
 }

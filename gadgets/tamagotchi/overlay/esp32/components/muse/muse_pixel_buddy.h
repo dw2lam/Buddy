@@ -52,7 +52,9 @@ void muse_pixel_stats(uint32_t *draw_us, uint32_t *step_us);
 /* Retro looks over Muse's pixels (the Field, Pocket and Blocks homes,
  * muse_retro.c): green phosphor with scanlines, an LCD's dot matrix in ink on
  * paper, or cubes, each with lit and shaded edges. */
-enum { MUSE_LOOK_NONE, MUSE_LOOK_PHOSPHOR, MUSE_LOOK_LCD, MUSE_LOOK_BLOCKS };
+enum { MUSE_LOOK_NONE, MUSE_LOOK_PHOSPHOR, MUSE_LOOK_LCD, MUSE_LOOK_BLOCKS, MUSE_LOOK_STREAK };
+/* Streak: how long Muse's speed trails are, a fade a pixel (k/256; 0, none). */
+void muse_pixel_set_streak(int k);
 void muse_pixel_set_look(int look);
 int muse_pixel_look(void);
 /* What's behind Muse (0xRRGGBB; black, an LCD's paper, the Blocks sky). */

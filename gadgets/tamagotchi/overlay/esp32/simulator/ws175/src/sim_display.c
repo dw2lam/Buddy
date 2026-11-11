@@ -123,15 +123,41 @@ static void wire_send(int y1, int y2, size_t bytes)
 
 /* ---- LVGL's flush ---- */
 
+/* sim.perf: what each frame cost, since it was last asked. */
+static uint64_t s_perf_bytes, s_perf_draw_us, s_perf_frame_bytes, s_perf_max_bytes;
+static uint32_t s_perf_frames, s_perf_bands;
+static int64_t s_perf_t0;
+
+void sim_display_perf(void)
+{
+    int64_t now = sim_uptime_us();
+    double secs = s_perf_t0 ? (double)(now - s_perf_t0) / 1e6 : 0;
+    uint32_t f = s_perf_frames ? s_perf_frames : 1;
+    printf("@perf frames=%u secs=%.1f fps=%.1f kb_per_frame=%.1f max_kb=%.1f bands_per_frame=%.1f "
+           "wire_ms_per_frame=%.2f mac_draw_us_per_frame=%u\n",
+           (unsigned)s_perf_frames, secs, secs > 0 ? s_perf_frames / secs : 0, s_perf_bytes / 1024.0 / f,
+           s_perf_max_bytes / 1024.0, (double)s_perf_bands / f,
+           (double)(s_perf_bands * WIRE_FIXED_US + s_perf_bytes * WIRE_NS_PER_KB / 1024 / 1000) / 1000.0 / f,
+           (unsigned)(s_perf_draw_us / f));
+    fflush(stdout);
+    s_perf_bytes = s_perf_draw_us = s_perf_frame_bytes = s_perf_max_bytes = 0;
+    s_perf_frames = s_perf_bands = 0;
+    s_perf_t0 = now;
+}
+
 static void flush_cb(lv_display_t *disp, const lv_area_t *a, uint8_t *px)
 {
     int64_t now = sim_uptime_us();
+    if (s_band_t0 && now > s_band_t0) s_perf_draw_us += (uint64_t)(now - s_band_t0);
     float cpu = g_sim.cpu_scale;
     if (cpu > 1.01f && s_band_t0 && now > s_band_t0) {
         int64_t drew = now - s_band_t0;
         if (drew < 200000) sim_sleep_us((int64_t)(drew * (cpu - 1)));
     }
     int w = a->x2 - a->x1 + 1, h = a->y2 - a->y1 + 1;
+    s_perf_bytes += (uint64_t)w * h * 2;
+    s_perf_frame_bytes += (uint64_t)w * h * 2;
+    s_perf_bands++;
     wire_send(a->y1, a->y2 + 1, (size_t)w * h * 2);
     pthread_mutex_lock(&s_gram_lock);
     for (int y = 0; y < h; y++) {
@@ -143,7 +169,12 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *a, uint8_t *px)
     bool last = lv_display_flush_is_last(disp);
     lv_display_flush_ready(disp);
     s_band_t0 = sim_uptime_us();
-    if (last) frame_done();
+    if (last) {
+        if (s_perf_frame_bytes > s_perf_max_bytes) s_perf_max_bytes = s_perf_frame_bytes;
+        s_perf_frame_bytes = 0;
+        s_perf_frames++;
+        frame_done();
+    }
 }
 
 static void on_refr_start(lv_event_t *e)

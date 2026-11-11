@@ -9,6 +9,8 @@
  *           icons round the top and bottom, faint until they're wanted
  *   Blocks  a world of cubes: Muse in blocks on the grass under a square sun
  *           (or moon and stars at night), hearts, food and a hotbar of care
+ *   Redline a street racer's dash at night: a rev counter round the rim, Muse
+ *           streaking along a neon road, fuel and boost gauges either side
  *
  * On the UI task.
  */

@@ -1,6 +1,7 @@
 /*
  * Retro homes: Field, a wrist computer's green tube, Pocket, a 90s pocket
- * pet's LCD, and Blocks, a world built of cubes. Muse itself is restyled by muse_pixel_buddy.c (the look this
+ * pet's LCD, Blocks, a world built of cubes, and Redline, a street racer's
+ * dash at night. Muse itself is restyled by muse_pixel_buddy.c (the look this
  * returns); here is what's drawn round it.
  */
 #include "muse_retro.h"
@@ -584,6 +585,212 @@ static void tick_blocks(void)
     }
 }
 
+/* ---------------- Redline ---------------- */
+
+#define RL_ROAD_Y 330          /* where Muse drives */
+#define RL_ROAD_H 26
+#define RL_HUD_Y 366
+#define RL_CYAN 0x18e0ff
+#define RL_PINK 0xff2d7a
+#define RL_RED 0xff3040
+#define RL_ARC_FROM 150        /* the rev counter's sweep, degrees clockwise from 3 o'clock */
+#define RL_ARC_TO 390
+#define RL_RED_FROM 360        /* 7000 on */
+#define RL_DASH_GAP 60
+
+static lv_obj_t *s_rl, *s_tach, *s_rl_time, *s_gear, *s_speed, *s_fuel, *s_nos, *s_lane;
+static float s_rpm = 900, s_boost_until, s_road_x, s_rl_last;
+static int s_rl_gear = 1;
+
+static lv_obj_t *rl_arc(lv_obj_t *parent, int r, int w, int from, int to, uint32_t color)
+{
+    lv_obj_t *a = lv_arc_create(parent);
+    lv_obj_remove_style_all(a);
+    lv_obj_set_size(a, 2 * r, 2 * r);
+    lv_obj_center(a);
+    lv_obj_remove_flag(a, LV_OBJ_FLAG_CLICKABLE);
+    lv_arc_set_bg_angles(a, from, to);
+    lv_arc_set_angles(a, from, to);
+    lv_obj_set_style_arc_width(a, w, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(a, lv_color_hex(color), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(a, false, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_opa(a, LV_OPA_COVER, LV_PART_INDICATOR);
+    return a;
+}
+
+static void on_fuel(lv_event_t *e)
+{
+    (void)e;
+    muse_pet_feed();
+    s_next = 0;
+}
+
+static void on_nos(lv_event_t *e)
+{
+    (void)e;
+    muse_pet_play();
+    s_boost_until = s_now + 2.2f;
+    s_next = 0;
+}
+
+/* A gauge bar with its name over it: tapped, it's care. */
+static lv_obj_t *rl_bar(lv_obj_t *parent, int x, const char *name, uint32_t color, lv_event_cb_t cb, lv_obj_t **fill)
+{
+    lv_obj_t *b = lv_obj_create(parent);
+    lv_obj_remove_style_all(b);
+    lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(b, x, RL_HUD_Y - 4);
+    lv_obj_set_size(b, 96, 44);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *l = ftext(b, &lv_font_montserrat_14, color, name);
+    lv_obj_set_style_text_letter_space(l, 2, 0);
+    lv_obj_set_pos(l, 0, 2);
+    rect(b, 0, 24, 96, 8, 0x1c1c26);
+    *fill = rect(b, 0, 24, 0, 8, color);
+    return b;
+}
+
+static void build_redline(lv_obj_t *face)
+{
+    s_rl = layer(face);
+    int cx = s_w / 2, cy = s_h / 2;
+    /* The rev counter round the rim: its track, the red zone, the needle's
+     * arc over both, and a tick at every thousand. */
+    lv_obj_t *track = rl_arc(s_rl, cx - 8, 10, RL_ARC_FROM, RL_ARC_TO, 0x1a1a26);
+    (void)track;
+    rl_arc(s_rl, cx - 8, 10, RL_RED_FROM, RL_ARC_TO, 0x4a0a16);
+    s_tach = rl_arc(s_rl, cx - 8, 10, RL_ARC_FROM, RL_ARC_FROM + 1, RL_CYAN);
+    static lv_point_precise_t pts[9][2];
+    for (int i = 0; i <= 8; i++) {
+        float a = (RL_ARC_FROM + (RL_ARC_TO - RL_ARC_FROM) * i / 8.0f) * (float)M_PI / 180;
+        float c = cosf(a), s = sinf(a);
+        int r0 = cx - 34, r1 = cx - 20;
+        pts[i][0] = (lv_point_precise_t){ cx + c * r0, cy + s * r0 };
+        pts[i][1] = (lv_point_precise_t){ cx + c * r1, cy + s * r1 };
+        lv_obj_t *t = lv_line_create(s_rl);
+        lv_line_set_points(t, pts[i], 2);
+        lv_obj_set_style_line_width(t, 3, 0);
+        lv_obj_set_style_line_color(t, lv_color_hex(i >= 7 ? RL_RED : 0xd8d8e8), 0);
+        if (i > 0 && i < 8) {
+            char n[4];
+            snprintf(n, sizeof(n), "%d", i);
+            lv_obj_t *l = ftext(s_rl, &lv_font_montserrat_14, i >= 7 ? RL_RED : 0x9a9ab0, n);
+            int r2 = cx - 46;
+            lv_obj_align(l, LV_ALIGN_CENTER, (int)(c * r2), (int)(s * r2));
+        }
+    }
+    /* The time, big, and under it the speed. */
+    s_rl_time = ftext(s_rl, bui_numerals_font_m(), 0xffffff, "");
+    s_speed = ftext(s_rl, &lv_font_montserrat_14, RL_CYAN, "");
+    lv_obj_set_style_text_letter_space(s_speed, 2, 0);
+    /* A city's edge either side, a few windows lit. */
+    static const struct { int16_t x, y, w; } BLD[] = {
+        { -215, 290, 22 }, { -192, 270, 26 }, { -165, 300, 20 },
+        { 150, 284, 24 }, { 175, 252, 30 }, { 206, 280, 22 },
+    };
+    for (unsigned i = 0; i < sizeof(BLD) / sizeof(BLD[0]); i++) {
+        int x = cx + BLD[i].x, h = RL_ROAD_Y - BLD[i].y;
+        lv_obj_t *b = rect(s_rl, x, BLD[i].y, BLD[i].w, h, 0x160c2a);
+        for (int wy = 6; wy + 4 < h; wy += 10) {
+            for (int wx = 4; wx + 4 < BLD[i].w; wx += 8) {
+                uint32_t hh = hash2(x + wx, wy);
+                if (hh % 3) continue;
+                rect(b, wx, wy, 4, 4, hh & 8 ? 0xffd27a : hh & 16 ? RL_CYAN : RL_PINK);
+            }
+        }
+    }
+    /* The road: a neon kerb, asphalt, the lane's dashes going by. */
+    rect(s_rl, 0, RL_ROAD_Y, s_w, RL_ROAD_H, 0x121218);
+    rect(s_rl, 0, RL_ROAD_Y, s_w, 2, RL_PINK);
+    rect(s_rl, 0, RL_ROAD_Y + RL_ROAD_H - 2, s_w, 2, 0x0b5a6a);
+    /* One strip of dashes, moved as one: a single redraw a frame, not nine. */
+    s_lane = lv_obj_create(s_rl);
+    lv_obj_remove_style_all(s_lane);
+    lv_obj_remove_flag(s_lane, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(s_lane, 0, RL_ROAD_Y + 11);
+    lv_obj_set_size(s_lane, s_w + RL_DASH_GAP, 4);
+    for (int i = 0; i * RL_DASH_GAP < s_w + RL_DASH_GAP; i++) rect(s_lane, i * RL_DASH_GAP, 0, 28, 4, 0xe8e8f0);
+    /* Fuel (food) and boost (fun) either side of the gear. */
+    rl_bar(s_rl, cx - 150, "FUEL", 0xffb020, on_fuel, &s_fuel);
+    rl_bar(s_rl, cx + 54, "NOS", RL_CYAN, on_nos, &s_nos);
+    lv_obj_t *box = lv_obj_create(s_rl);
+    lv_obj_remove_style_all(box);
+    lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(box, 44, 48);
+    lv_obj_set_pos(box, cx - 22, RL_HUD_Y - 4);
+    lv_obj_set_style_border_color(box, lv_color_hex(RL_PINK), 0);
+    lv_obj_set_style_border_width(box, 2, 0);
+    lv_obj_set_style_border_opa(box, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(box, 6, 0);
+    s_gear = ftext(box, &lv_font_montserrat_28, 0xffffff, "1");
+    lv_obj_center(s_gear);
+}
+
+/* Each frame: the needle and the road. */
+static void tick_redline_motion(float now)
+{
+    float dt = s_rl_last > 0 ? now - s_rl_last : 0;
+    if (dt > 0.2f) dt = 0.2f;
+    s_rl_last = now;
+    muse_pet_needs_t n;
+    muse_pet_needs(&n);
+    float secs;
+    muse_mode_t mode = muse_state_mode(&secs);
+    /* Idling with its fun; revving as it listens, thinks and talks; flat out
+     * on the boost. Asleep, the engine's off. */
+    float target = 900 + 1600 * n.fun / 100 + 120 * sinf(now * 7);
+    if (mode == MUSE_MODE_LISTENING) target = 2600 + 3000 * muse_state_level();
+    else if (mode == MUSE_MODE_THINKING) target = 5200 + 1200 * sinf(now * 5);
+    else if (mode == MUSE_MODE_SPEAKING) target = 3400 + 3200 * muse_state_level();
+    if (now < s_boost_until) target = 7900 + 80 * sinf(now * 40);
+    if (n.asleep) target = 0;
+    s_rpm += (target - s_rpm) * (1 - expf(-dt * (target > s_rpm ? 6 : 3)));
+    int end = RL_ARC_FROM + (int)((RL_ARC_TO - RL_ARC_FROM) * s_rpm / 8000);
+    if (end <= RL_ARC_FROM) end = RL_ARC_FROM + 1;
+    if (end != (int)lv_arc_get_angle_end(s_tach)) lv_arc_set_angles(s_tach, RL_ARC_FROM, end);
+    /* Only on a change: a style set redraws the whole dial, not just the arc. */
+    static int8_t red = -1;
+    if ((s_rpm >= 7000) != red) {
+        red = s_rpm >= 7000;
+        lv_obj_set_style_arc_color(s_tach, lv_color_hex(red ? RL_RED : RL_CYAN), LV_PART_INDICATOR);
+    }
+    /* The road goes by as fast as Muse is going; Muse streaks with it. */
+    float speed = s_rpm * s_rl_gear * 0.012f;   /* km/h, near enough */
+    s_road_x = fmodf(s_road_x + dt * speed * 4, (float)RL_DASH_GAP);
+    if (lv_obj_get_x(s_lane) != -(int)s_road_x) lv_obj_set_x(s_lane, -(int)s_road_x);
+    muse_pixel_set_streak(s_rpm < 300 ? 0 : 200 + (int)(52 * s_rpm / 8000));
+}
+
+static void tick_redline(void)
+{
+    muse_pet_needs_t n;
+    muse_pet_needs(&n);
+    float hp = (n.food + n.water + n.fun + n.energy + n.clean + n.love) / 6.0f;
+    if (n.sick) hp *= 0.6f;
+    s_rl_gear = 1 + (int)(hp / 20);
+    if (s_rl_gear > 6) s_rl_gear = 6;
+    char b[24];
+    if (n.asleep) snprintf(b, sizeof(b), "P");
+    else snprintf(b, sizeof(b), "%d", s_rl_gear);
+    set_text(s_gear, b);
+    lv_obj_center(s_gear);
+    struct tm tm;
+    if (muse_clock_now(&tm)) {
+        int h = tm.tm_hour % 12 ? tm.tm_hour % 12 : 12;
+        snprintf(b, sizeof(b), "%d:%02d", h, tm.tm_min);
+    } else {
+        b[0] = 0;
+    }
+    set_text(s_rl_time, b);
+    lv_obj_align(s_rl_time, LV_ALIGN_TOP_MID, 0, 56);
+    snprintf(b, sizeof(b), "%d KM/H", n.asleep ? 0 : (int)(s_rpm * s_rl_gear * 0.012f));
+    set_text(s_speed, b);
+    lv_obj_align(s_speed, LV_ALIGN_TOP_MID, 0, RL_HUD_Y + 50);
+    lv_obj_set_width(s_fuel, (int)(96 * n.food / 100));
+    lv_obj_set_width(s_nos, (int)(96 * n.fun / 100));
+}
+
 /* ---------------- All ---------------- */
 
 void muse_retro_build(lv_obj_t *face)
@@ -594,6 +801,8 @@ void muse_retro_build(lv_obj_t *face)
     build_field(face);
     build_pocket(face);
     build_blocks(face);
+    build_redline(face);
+    s_rl_last = 0;
     s_look_shown = -1;
     muse_pixel_set_look(MUSE_LOOK_NONE);   /* a new face: the next tick applies the look afresh */
 }
@@ -603,12 +812,14 @@ int muse_retro_tick(int home, bool dim, bool editing, float now)
     if (!s_ph) return MUSE_LOOK_NONE;
     s_now = now;
     int look = dim ? MUSE_LOOK_NONE : home == BUI_HOME_FIELD ? MUSE_LOOK_PHOSPHOR
-             : home == BUI_HOME_POCKET ? MUSE_LOOK_LCD : home == BUI_HOME_BLOCKS ? MUSE_LOOK_BLOCKS : MUSE_LOOK_NONE;
+             : home == BUI_HOME_POCKET ? MUSE_LOOK_LCD : home == BUI_HOME_BLOCKS ? MUSE_LOOK_BLOCKS
+             : home == BUI_HOME_REDLINE ? MUSE_LOOK_STREAK : MUSE_LOOK_NONE;
     int show = editing ? MUSE_LOOK_NONE : look;
     if (show != s_look_shown) {
         lv_obj_set_flag(s_ph, LV_OBJ_FLAG_HIDDEN, show != MUSE_LOOK_PHOSPHOR);
         lv_obj_set_flag(s_lcd, LV_OBJ_FLAG_HIDDEN, show != MUSE_LOOK_LCD);
         lv_obj_set_flag(s_blk, LV_OBJ_FLAG_HIDDEN, show != MUSE_LOOK_BLOCKS);
+        lv_obj_set_flag(s_rl, LV_OBJ_FLAG_HIDDEN, show != MUSE_LOOK_STREAK);
         s_look_shown = show;
         s_next = 0;
     }
@@ -616,9 +827,12 @@ int muse_retro_tick(int home, bool dim, bool editing, float now)
         s_next = now + 0.5f;
         if (show == MUSE_LOOK_PHOSPHOR) tick_field();
         else if (show == MUSE_LOOK_LCD) tick_pocket();
-        else tick_blocks();
+        else if (show == MUSE_LOOK_BLOCKS) tick_blocks();
+        else tick_redline();
     }
     if (show == MUSE_LOOK_BLOCKS) tick_blocks_motion(now);
+    if (show == MUSE_LOOK_STREAK) tick_redline_motion(now);
+    else s_rl_last = 0;
     return look;
 }
 
@@ -627,15 +841,16 @@ int muse_retro_muse_y(void)
     /* Between the top's decoration and the bottom's. */
     return s_look_shown == MUSE_LOOK_PHOSPHOR ? (PH_RULE_Y + 12 + PH_BAR_Y - 30) / 2
          : s_look_shown == MUSE_LOOK_LCD ? (LCD_ROW1_Y + 22 + LCD_ROW2_Y - 22) / 2
-         : s_look_shown == MUSE_LOOK_BLOCKS ? BLK_GROUND_Y - 86 : -1;   /* standing on the grass */
+         : s_look_shown == MUSE_LOOK_BLOCKS ? BLK_GROUND_Y - 86   /* standing on the grass */
+         : s_look_shown == MUSE_LOOK_STREAK ? RL_ROAD_Y - 112 : -1;   /* on the road */
 }
 
 void muse_retro_raise(lv_obj_t *canvas)
 {
     /* Just over Muse, under the face's own words and controls. */
     if (!s_ph || !canvas) return;
-    lv_obj_t *l[3] = { s_ph, s_lcd, s_blk };
-    for (int i = 0; i < 3; i++) lv_obj_move_to_index(l[i], lv_obj_get_index(canvas) + 1);
+    lv_obj_t *l[4] = { s_ph, s_lcd, s_blk, s_rl };
+    for (int i = 0; i < 4; i++) lv_obj_move_to_index(l[i], lv_obj_get_index(canvas) + 1);
 }
 
 uint32_t muse_retro_bg(int look)

@@ -112,6 +112,21 @@ static const bui_theme_t THEMES[] = {
         .home = BUI_HOME_BLOCKS,
         .glow_style = BUI_GLOW_SWEEP, .glow_palette = BUI_GLOW_GREEN,
     },
+    {
+        /* A street racer's dash at night: black glass, neon cyan and pink. */
+        .name = "Redline",
+        .background = 0x000000, .grouped = 0x14121e, .grouped_pressed = 0x241f36,
+        .label = 0xffffff, .secondary_label = 0x9a9ab0, .tertiary_label = 0x5e5e72,
+        .separator = 0x221e30, .fill = 0x2a2540,
+        .red = 0xff3040, .orange = 0xffb020, .green = 0x3dff9a, .blue = 0x18e0ff,
+        .tint_name = "Neon", .tint = 0x18e0ff,
+        .radius_row = 6, .radius_control = 6,
+        .icon_shape = BUI_ICON_SQUIRCLE,
+        .family = 0, .title_spacing = 1, .uppercase_headers = true,
+        .push_ms = 110, .press_ms = 40,
+        .home = BUI_HOME_REDLINE,
+        .glow_style = BUI_GLOW_COMET, .glow_palette = BUI_GLOW_VIVID,
+    },
 };
 #define THEME_COUNT (int)(sizeof(THEMES) / sizeof(THEMES[0]))
 
@@ -171,7 +186,7 @@ const char *bui_glow_palette_name(int palette)
 
 const char *bui_home_name(int home)
 {
-    static const char *const NAMES[] = { "Classic", "Minimal", "Glow", "Field", "Pocket", "Blocks" };
+    static const char *const NAMES[] = { "Classic", "Minimal", "Glow", "Field", "Pocket", "Blocks", "Redline" };
     return NAMES[home >= 0 && home < BUI_HOME_COUNT ? home : 0];
 }
 int bui_family_count(void) { return FAMILY_COUNT; }

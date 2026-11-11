@@ -257,7 +257,7 @@ static const char HELP[] =
     "  sim.tilt=ROLL,PITCH (deg)  sim.shake  sim.nudge\n"
     "  sim.touch=X,Y,1|0  sim.tap=X,Y  sim.hold=X,Y[,MS]  sim.swipe=X1,Y1,X2,Y2[,MS]\n"
     "  sim.path=X,Y;X,Y;...  sim.pinch=SCALE\n"
-    "  sim.speed=board|fast  sim.cpu=X\n"
+    "  sim.speed=board|fast  sim.cpu=X  sim.perf (cost a frame since the last)\n"
     "  sim.time=HH:MM  sim.timeoffset=SECONDS  sim.rtc=sync\n"
     "  sim.wifi=0|1 (in range)  sim.net=0|1 (internet)  sim.wifiloc=sim|real\n"
     "  sim.sd=in|out  sim.sddir=PATH\n"
@@ -360,6 +360,10 @@ bool sim_command(const char *raw)
         gesture_t *g = calloc(1, sizeof(*g));
         g->scale = (float)atof(v);
         spawn(pinch, g);
+    } else if (!strcmp(k, "perf")) {
+        extern void sim_display_perf(void);
+        sim_display_perf();
+        return true;
     } else if (!strcmp(k, "speed")) {
         g_sim.board_speed = strcmp(v, "fast") != 0;
     } else if (!strcmp(k, "cpu")) {
