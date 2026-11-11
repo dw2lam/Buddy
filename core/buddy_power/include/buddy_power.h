@@ -38,7 +38,39 @@ typedef struct {
      * it's set to. -1 when not known, -2 while it tops up (constant voltage,
      * the current tapering). */
     int charge_mw;
+    /* The charger's stage (STATUS2 bits[2:0]): BUDDY_POWER_STAGE_*. */
+    int stage;
 } buddy_power_t;
+
+enum {
+    BUDDY_POWER_STAGE_NONE = 0,   /* trickle or not charging */
+    BUDDY_POWER_STAGE_PRE = 1,    /* pre-charge, a deeply flat cell */
+    BUDDY_POWER_STAGE_CC = 2,     /* constant current */
+    BUDDY_POWER_STAGE_CV = 3,     /* constant voltage, the current tapering */
+    BUDDY_POWER_STAGE_DONE = 4,
+};
+
+/* A battery's own voltage-to-charge tables, from a calibration run (full,
+ * run down at a steady load to the cut-off, charged back to full): the
+ * voltage at 0, 5, ... 100 %. dis: on battery. chg: charging at constant
+ * current, up to cv_pct, where the charger holds the voltage and the rest is
+ * timed (the current falls off with time constant cv_tau_s). */
+#define BUDDY_POWER_CURVE_N 21
+typedef struct {
+    uint16_t dis[BUDDY_POWER_CURVE_N];
+    uint16_t chg[BUDDY_POWER_CURVE_N];
+    uint8_t cv_pct;
+    uint16_t cv_tau_s;
+} buddy_power_curve_t;
+
+/* Use these tables for the percentage (NULL: the generic LiPo one). */
+void buddy_power_set_curve(const buddy_power_curve_t *curve);
+
+/* The charger's currents in mA: constant current, pre-charge (a flat cell)
+ * and the taper current at which it calls the cell full (0 leaves one). */
+esp_err_t buddy_power_set_charger(int cc_ma, int pre_ma, int term_ma);
+/* The same, read back (0 where unknown). */
+void buddy_power_get_charger(int *cc_ma, int *pre_ma, int *term_ma);
 
 #define BUDDY_POWER_KEY_PRESS   (1u << 0)
 #define BUDDY_POWER_KEY_RELEASE (1u << 1)

@@ -159,7 +159,7 @@ static int64_t s_last_tick;
 /* Open-circuit voltage of a Li-ion cell against its charge. */
 static int ocv_mv(int pct, bool charging)
 {
-    static const int T[11] = { 3300, 3600, 3680, 3740, 3780, 3820, 3860, 3920, 3980, 4060, 4180 };
+    static const int T[11] = { 3200, 3600, 3680, 3740, 3780, 3820, 3860, 3920, 3980, 4060, 4180 };
     pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
     int i = pct >= 100 ? 9 : pct / 10;
     int v = T[i] + (T[i + 1] - T[i]) * (pct - i * 10) / 10;
@@ -427,8 +427,9 @@ static void *hw_tick(void *arg)
          * A slider move resets the exact value. */
         if ((int)s_pct_exact != g_sim.battery_pct) s_pct_exact = g_sim.battery_pct;
         if (g_sim.battery_present && !g_sim.powered_off) {
-            if (charging()) s_pct_exact += dt / 20.0;
-            else if (!g_sim.usb) s_pct_exact -= dt / 180.0;
+            double k = g_sim.batt_rate > 0 ? g_sim.batt_rate : 1;
+            if (charging()) s_pct_exact += k * dt / 20.0;
+            else if (!g_sim.usb) s_pct_exact -= k * dt / 180.0;
             if (s_pct_exact > 100) s_pct_exact = 100;
             if (s_pct_exact < 0) s_pct_exact = 0;
             g_sim.battery_pct = (int)s_pct_exact;

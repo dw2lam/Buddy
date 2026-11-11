@@ -20,6 +20,7 @@
 #include "muse_face_edit.h"
 #include "muse_charge_view.h"
 #include "muse_settings.h"
+#include "muse_battcal.h"
 
 #define GREEN 0x30d158
 #define RED 0xff453a
@@ -61,7 +62,7 @@ lv_obj_t *muse_charge_info(void) { return s_info; }
  * full-screen view up). */
 int muse_charge_home_rim(int *pct)
 {
-    if (!s_was || muse_ui_dim() || muse_charge_view_showing()) return 0;
+    if (!s_was || muse_ui_dim() || muse_charge_view_showing() || muse_battcal_active()) return 0;
     int style = muse_settings_charge_view();
     if (style == MUSE_CHARGE_OFF) return 0;
     *pct = s_shown_pct < 0 ? 0 : s_shown_pct;
@@ -95,7 +96,7 @@ static void charge_view(muse_power_t p, bool charging, int pct)
     static int64_t shown_at;
     int64_t now = esp_timer_get_time();
     if (muse_charge_view_showing()) {
-        if (!plugged || !face) {
+        if (!plugged || !face || muse_battcal_active()) {
             muse_charge_view_hide();
         } else {
             muse_charge_view_set(pct, charging);
@@ -105,7 +106,7 @@ static void charge_view(muse_power_t p, bool charging, int pct)
         }
         return;
     }
-    if (!plugged || !face || muse_settings_charge_view() == MUSE_CHARGE_OFF) return;
+    if (!plugged || !face || muse_settings_charge_view() == MUSE_CHARGE_OFF || muse_battcal_active()) return;
     if (just || muse_state_idle_secs() > 20) {
         if (muse_charge_view_show(muse_settings_charge_view(), pct, charging)) shown_at = now;
     }

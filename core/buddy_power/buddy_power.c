@@ -16,8 +16,12 @@
 
 #include "buddy_power.h"
 
+#include <math.h>
+#include <string.h>
+
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 
 static const char *TAG = "buddy_power";
 
@@ -42,7 +46,9 @@ static const char *TAG = "buddy_power";
 #define REG_LDO_ONOFF0 0x90     /* ALDO1-4, BLDO1-2, CPUSLDO, DLDO1 from bit0 */
 #define REG_LDO_ONOFF1 0x91     /* bit0 = DLDO2 */
 #define REG_BAT_PERCENT 0xA4
+#define REG_IPRE 0x61           /* pre-charge current, bits[3:0] in 25 mA */
 #define REG_ICC 0x62            /* constant-current charge setting, bits[4:0] */
+#define REG_ITERM 0x63          /* taper (termination) current, bits[3:0] in 25 mA; bit4 on */
 
 /* INTEN2 / INTSTS2 power-key bits. */
 #define PKEY_POS_EDGE (1u << 0) /* released */
@@ -207,8 +213,8 @@ unsigned buddy_power_poll_key(void)
     return ev;
 }
 
-/* A LiPo cell's charge from its voltage at rest (mV to %), for when the
- * fuel gauge hasn't learned the battery yet. */
+/* A LiPo cell's charge from its voltage at rest (mV to %), for a battery
+ * that hasn't been calibrated (buddy_power_set_curve). */
 static int pct_from_mv(int mv)
 {
     static const int MV[] = { 3300, 3500, 3600, 3650, 3700, 3750, 3800, 3900, 4000, 4100, 4200 };
@@ -218,6 +224,70 @@ static int pct_from_mv(int mv)
         if (mv <= MV[i]) return PCT[i - 1] + (PCT[i] - PCT[i - 1]) * (mv - MV[i - 1]) / (MV[i] - MV[i - 1]);
     }
     return 100;
+}
+
+static buddy_power_curve_t s_curve;
+static bool s_have_curve;
+
+void buddy_power_set_curve(const buddy_power_curve_t *curve)
+{
+    s_have_curve = curve != NULL;
+    if (curve) s_curve = *curve;
+}
+
+/* A calibrated table's percentage at mv, in 5 % steps between its points. */
+static int pct_from_table(const uint16_t *t, int mv)
+{
+    if (mv <= t[0]) return 0;
+    for (int i = 1; i < BUDDY_POWER_CURVE_N; i++) {
+        if (mv <= t[i]) {
+            int span = t[i] - t[i - 1];
+            return (i - 1) * 5 + (span > 0 ? 5 * (mv - t[i - 1]) / span : 0);
+        }
+    }
+    return 100;
+}
+
+static int ma_from_icc(uint8_t code)
+{
+    code &= 0x1F;   /* 4..8: 100..200 mA in 25s; 9..16: 300..1000 mA in 100s */
+    return code <= 8 ? code * 25 : code <= 16 ? (code - 6) * 100 : 0;
+}
+
+esp_err_t buddy_power_set_charger(int cc_ma, int pre_ma, int term_ma)
+{
+    uint8_t v;
+    if (!s_dev) return ESP_ERR_INVALID_STATE;
+    if (cc_ma > 0) {
+        int code = cc_ma <= 200 ? cc_ma / 25 : cc_ma / 100 + 6;
+        code = code < 4 ? 4 : code > 16 ? 16 : code;
+        ESP_RETURN_ON_ERROR(rd(REG_ICC, &v), TAG, "icc");
+        ESP_RETURN_ON_ERROR(wr(REG_ICC, (v & 0xE0) | code), TAG, "icc");
+    }
+    if (pre_ma > 0) {
+        int code = pre_ma / 25;
+        code = code < 1 ? 1 : code > 8 ? 8 : code;
+        ESP_RETURN_ON_ERROR(rd(REG_IPRE, &v), TAG, "ipre");
+        ESP_RETURN_ON_ERROR(wr(REG_IPRE, (v & 0xF0) | code), TAG, "ipre");
+    }
+    if (term_ma > 0) {
+        int code = term_ma / 25;
+        code = code < 1 ? 1 : code > 8 ? 8 : code;
+        ESP_RETURN_ON_ERROR(rd(REG_ITERM, &v), TAG, "iterm");
+        ESP_RETURN_ON_ERROR(wr(REG_ITERM, (v & 0xE0) | 0x10 | code), TAG, "iterm");
+    }
+    int cc, pre, term;
+    buddy_power_get_charger(&cc, &pre, &term);
+    ESP_LOGI(TAG, "charger: %d mA, pre-charge %d mA, full at %d mA", cc, pre, term);
+    return ESP_OK;
+}
+
+void buddy_power_get_charger(int *cc_ma, int *pre_ma, int *term_ma)
+{
+    uint8_t v;
+    *cc_ma = s_dev && rd(REG_ICC, &v) == ESP_OK ? ma_from_icc(v) : 0;
+    *pre_ma = s_dev && rd(REG_IPRE, &v) == ESP_OK ? (v & 0x0F) * 25 : 0;
+    *term_ma = s_dev && rd(REG_ITERM, &v) == ESP_OK && (v & 0x10) ? (v & 0x0F) * 25 : 0;
 }
 
 static inline bool usb_power(uint8_t s1) { return s1 & (1u << 5); }
@@ -233,6 +303,7 @@ esp_err_t buddy_power_read_power(buddy_power_t *out)
     bool battery = s1 & (1u << 3);
     out->usb = s1 & (1u << 5);
     out->charging = battery && ((s2 >> 5) & 0x3) == 0x1;
+    out->stage = battery ? s2 & 0x7 : 0;
     out->battery_pct = -1;
     out->battery_mv = 0;
     if (battery && rd(REG_BAT_PERCENT, &pct) == ESP_OK && pct <= 100) {
@@ -241,31 +312,75 @@ esp_err_t buddy_power_read_power(buddy_power_t *out)
     if (battery && rd(REG_VBAT_H, &hi) == ESP_OK && rd(REG_VBAT_L, &lo) == ESP_OK) {
         out->battery_mv = (hi & 0x1F) << 8 | lo;
     }
-    /* The chip's gauge needs a profile of this battery it hasn't got, and
-     * learns slowly (it said 5 % of a 60 % cell): the charge comes from the
-     * voltage instead, smoothed (a load or the radio dips it), less the
-     * ~80 mV it reads high while charging. */
+    /* The charge from the voltage, smoothed (a load or the radio dips it).
+     * Calibrated, from this battery's own tables (charging: up to where the
+     * charger holds the voltage, then timed); else a generic LiPo curve, less
+     * the ~80 mV it reads high while charging, or the chip's gauge once it
+     * agrees (it needs a profile of the battery it hasn't got: it said 5 % of
+     * a 60 % cell). */
     static float mv_s;
+    static bool was_chg;
+    static int shown = -1;
+    static int64_t cv_at;
+    static int cv_from;
     if (battery && out->battery_mv > 3000 && out->battery_mv < 4500) {
-        float mv = (float)out->battery_mv - (out->charging ? 80.0f : 0.0f);
-        mv_s = mv_s > 0 ? mv_s + (mv - mv_s) * 0.15f : mv;
-        int by_volts = pct_from_mv((int)mv_s), gauge = out->battery_pct;
-        /* The gauge once it agrees with the voltage (a full charge teaches
-         * it), else the voltage's word. */
-        out->battery_pct = gauge > 0 && gauge - by_volts < 20 && by_volts - gauge < 20 ? gauge : by_volts;
+        bool chg = out->charging;
+        float mv = (float)out->battery_mv - (chg && !s_have_curve ? 80.0f : 0.0f);
+        /* Plugging in or out steps the voltage: start the smoothing over. */
+        mv_s = mv_s > 0 && chg == was_chg ? mv_s + (mv - mv_s) * 0.15f : mv;
+        int p;
+        if (s_have_curve && !chg) {
+            p = pct_from_table(s_curve.dis, (int)mv_s);
+        } else if (s_have_curve && out->stage == BUDDY_POWER_STAGE_CV) {
+            /* Held at the top voltage: the current tapers off, about
+             * exponentially, to the taper current where it calls it full. */
+            int64_t now = esp_timer_get_time();
+            if (!cv_at) {
+                cv_at = now;
+                cv_from = shown > s_curve.cv_pct ? shown : s_curve.cv_pct;
+            }
+            int cc, pre, term;
+            buddy_power_get_charger(&cc, &pre, &term);
+            float tail = cc > 0 && term > 0 && term < cc ? 1.0f - (float)term / cc : 0.9f;
+            float t = (float)(now - cv_at) / 1e6f, tau = s_curve.cv_tau_s ? s_curve.cv_tau_s : 1800;
+            float f = (1.0f - expf(-t / tau)) / tail;
+            p = cv_from + (int)((99 - cv_from) * (f > 1 ? 1 : f));
+        } else if (s_have_curve) {
+            p = pct_from_table(s_curve.chg, (int)mv_s);
+            if (p > s_curve.cv_pct) p = s_curve.cv_pct;
+        } else {
+            int by_volts = pct_from_mv((int)mv_s), gauge = out->battery_pct;
+            /* The gauge once it agrees with the voltage (a full charge teaches
+             * it), else the voltage's word. */
+            p = gauge > 0 && gauge - by_volts < 20 && by_volts - gauge < 20 ? gauge : by_volts;
+        }
+        if (out->stage != BUDDY_POWER_STAGE_CV) cv_at = 0;
+        /* One way only, as a phone's: charging it never goes down, on battery
+         * never up (a lighter load lifts the voltage). Plugging in or out it
+         * carries on from where it was; a big gap (10 or more) is believed. */
+        if (shown >= 0) {
+            int gap = p - shown;
+            if (chg && gap < 0 && (gap > -10 || chg != was_chg)) p = shown;
+            if (!chg && gap > 0 && (gap < 10 || chg != was_chg)) p = shown;
+        }
+        shown = p;
+        was_chg = chg;
+        out->battery_pct = p;
     } else if (!battery) {
         mv_s = 0;
+        shown = -1;
     }
     /* The charger finished (CV reached, the current tapered off): full. */
-    if (battery && usb_power(s1) && (s2 & 0x7) == 4) out->battery_pct = 100;
-    /* Status2 bits[2:0]: 2 constant current, 3 constant voltage. */
+    if (battery && usb_power(s1) && out->stage == BUDDY_POWER_STAGE_DONE) {
+        out->battery_pct = 100;
+        shown = 100;
+    }
     out->charge_mw = -1;
     uint8_t icc;
-    if (out->charging && (s2 & 0x7) == 3) {
+    if (out->charging && out->stage == BUDDY_POWER_STAGE_CV) {
         out->charge_mw = -2;
-    } else if (out->charging && (s2 & 0x7) == 2 && out->battery_mv && rd(REG_ICC, &icc) == ESP_OK) {
-        int code = icc & 0x1F;   /* 4..8: 100..200 mA in 25s; 9..16: 300..1000 mA in 100s */
-        int ma = code <= 8 ? code * 25 : code <= 16 ? (code - 6) * 100 : 0;
+    } else if (out->charging && out->stage == BUDDY_POWER_STAGE_CC && out->battery_mv && rd(REG_ICC, &icc) == ESP_OK) {
+        int ma = ma_from_icc(icc);
         if (ma) out->charge_mw = out->battery_mv * ma / 1000;
     }
     return ESP_OK;

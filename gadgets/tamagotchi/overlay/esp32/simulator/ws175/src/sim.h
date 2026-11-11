@@ -37,6 +37,7 @@ typedef struct {
     /* ---- AXP2101: battery and USB ---- */
     volatile int battery_pct;      /* 0..100 */
     volatile bool battery_present;
+    volatile float batt_rate;   /* how many times faster the cell charges and drains */
     volatile bool usb;             /* VBUS present */
     volatile bool charge_enabled;  /* charging while on USB until full */
     volatile bool powered_off;     /* the firmware wrote REG10 bit0 */

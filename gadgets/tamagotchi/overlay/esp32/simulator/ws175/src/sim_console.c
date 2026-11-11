@@ -249,7 +249,7 @@ static const char HELP[] =
     "  shot:PATH | shot:seen:PATH          PNG of the panel's memory / as seen\n"
     "  wait:MS | wait:ready                (scripts)\n"
     "  sim.status | sim.mem | sim.tasks | sim.help | quit\n"
-    "  sim.battery=0..100  sim.usb=0|1  sim.charge=0|1  sim.nobattery=0|1\n"
+    "  sim.battery=0..100  sim.usb=0|1  sim.charge=0|1  sim.nobattery=0|1  sim.battrate=X\n"
     "  sim.pwr=click|long|down|up|MS       PWR key (AXP2101)\n"
     "  sim.boot=click|down|up|MS           BOOT key (talk)\n"
     "  sim.talk=MS                         hold BOOT while the mic hears a voice\n"
@@ -313,6 +313,8 @@ bool sim_command(const char *raw)
         g_sim.charge_enabled = on(v);
     } else if (!strcmp(k, "nobattery")) {
         g_sim.battery_present = !on(v);
+    } else if (!strcmp(k, "battrate")) {
+        g_sim.batt_rate = (float)atof(v);
     } else if (!strcmp(k, "pwr")) {
         if (!strcmp(v, "down")) sim_board_power_key(true);
         else if (!strcmp(v, "up")) sim_board_power_key(false);
