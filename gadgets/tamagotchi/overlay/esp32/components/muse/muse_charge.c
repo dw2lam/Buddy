@@ -17,6 +17,7 @@
 #include "esp_timer.h"
 #include "muse_state.h"
 #include "muse_ui.h"
+#include "muse_face_edit.h"
 #include "muse_charge_view.h"
 #include "muse_settings.h"
 
@@ -99,6 +100,17 @@ static void charge_view(muse_power_t p, bool charging, int pct)
 void muse_charge_tick(void)
 {
     if (!s_arc) return;
+    /* The face editor previews the rim (the glow): the ring and its words
+     * step aside while it's open, and come back after. */
+    static bool hid;
+    bool edit = muse_face_edit_active();
+    if (edit != hid) {
+        hid = edit;
+        bool show = !edit && s_was;
+        lv_obj_set_flag(s_arc, LV_OBJ_FLAG_HIDDEN, !show);
+        lv_obj_set_flag(s_info, LV_OBJ_FLAG_HIDDEN, !show || muse_ui_dim());
+    }
+    if (edit) return;
     static int64_t next;
     int64_t now = esp_timer_get_time();
     if (now < next) return;
