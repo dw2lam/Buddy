@@ -5209,7 +5209,7 @@ index be9f358..e7c0f0d 100644
 +CONFIG_LV_USE_FLOAT=y
 +CONFIG_LV_USE_GESTURE_RECOGNITION=y
 diff --git a/esp32/main/app.c b/esp32/main/app.c
-index f3f7efb..7fbc7dd 100644
+index f3f7efb..f11c5ee 100644
 --- a/esp32/main/app.c
 +++ b/esp32/main/app.c
 @@ -27,6 +27,7 @@
@@ -5425,6 +5425,23 @@ index f3f7efb..7fbc7dd 100644
          return false;
      }
      ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+@@ -2895,7 +3025,15 @@ void app_run(void) {
+         // so bring the stack up now; it stays silent until advertising is on.
+         // The CrowPanel starts it lazily instead, after muse_app_run() has
+         // reserved its internal I2S DMA buffers.
+-        start_ble_setup_server_if_needed();
++        // Only when Phone setup is on, though: off (once paired), the stack's
++        // ~42 KB of internal RAM went unused, and without it the VM jobs had
++        // no stack and the session couldn't refresh (every turn "can't reach
++        // Muse"). Turned on later, it starts then (app_ble_companion_set).
++        if (muse_glue_ble_wanted()) {
++            start_ble_setup_server_if_needed();
++        } else {
++            ESP_LOGI(TAG, "BLE stack left off (Phone setup is off)");
++        }
+ #endif
+     }
+ 
 diff --git a/esp32/main/main.c b/esp32/main/main.c
 index 7f0c67d..6b0c6a0 100644
 --- a/esp32/main/main.c
@@ -5448,7 +5465,7 @@ index 7f0c67d..6b0c6a0 100644
      sticky_power_hold();
  #endif
 diff --git a/esp32/main/muse_glue.c b/esp32/main/muse_glue.c
-index 0c74b08..0e7a9ad 100644
+index 0c74b08..81228e5 100644
 --- a/esp32/main/muse_glue.c
 +++ b/esp32/main/muse_glue.c
 @@ -348,6 +348,13 @@ static bool op_wifi_scanning(void) {
@@ -5473,6 +5490,25 @@ index 0c74b08..0e7a9ad 100644
      .ble_apply = op_ble_apply,
      .ble_started = op_ble_started,
      .hatch_linked = op_hatch_linked,
+@@ -719,3 +727,5 @@ const char *muse_voice_call_device_id(void) {
+     return identity_node_id();
+ }
+ #endif
++
++bool muse_glue_ble_wanted(void) { return muse_settings_ble_on(); }
+diff --git a/esp32/main/muse_glue.h b/esp32/main/muse_glue.h
+index a39b4d1..831bf9d 100644
+--- a/esp32/main/muse_glue.h
++++ b/esp32/main/muse_glue.h
+@@ -26,6 +26,8 @@
+ void muse_glue_start(void);
+ // From app_run(): NVS and identity are up, so Muse can start its UI.
+ void muse_glue_storage_ready(void);
++/* Phone setup (BLE) is on in Muse's settings: the stack is wanted from boot. */
++bool muse_glue_ble_wanted(void);
+ // From app_run(): boot Wi-Fi/VM connect is done; Muse may drive the radios.
+ void muse_glue_link_ready(void);
+ // The LED backend for Muse builds: Link's status, shown on the display.
 diff --git a/esp32/main/noise_control.cpp b/esp32/main/noise_control.cpp
 index 47f0972..f1a38c5 100644
 --- a/esp32/main/noise_control.cpp

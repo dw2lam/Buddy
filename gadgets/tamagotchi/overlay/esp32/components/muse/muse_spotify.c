@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include "cJSON.h"
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -40,14 +41,17 @@ static const char *TAG = "muse_spotify";
 #define TOKEN_MAX 512
 
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
-static muse_spotify_now_t s_now;
-static char s_cid[80], s_rt[TOKEN_MAX], s_new_rt[TOKEN_MAX];
+/* In PSRAM: internal RAM is short at boot (audio needs its DMA buffers). */
+EXT_RAM_BSS_ATTR static muse_spotify_now_t s_now;
+EXT_RAM_BSS_ATTR static char s_cid[80];
+EXT_RAM_BSS_ATTR static char s_rt[TOKEN_MAX];
+EXT_RAM_BSS_ATTR static char s_new_rt[TOKEN_MAX];
 static volatile bool s_rt_dirty;
-static char s_access[TOKEN_MAX];
+EXT_RAM_BSS_ATTR static char s_access[TOKEN_MAX];
 static int64_t s_access_until;
 static volatile bool s_open, s_running;
 static QueueHandle_t s_cmds;
-static char s_art_url[256];
+EXT_RAM_BSS_ATTR static char s_art_url[256];
 static uint16_t *s_art_px;
 static lv_image_dsc_t s_art;
 static volatile uint32_t s_art_ver;

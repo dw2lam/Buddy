@@ -732,8 +732,14 @@ static void place_frame(buddy_avatar_t *a)
 /* The highlight's falloff, s^3 for s = SPEC_N steps of 0..1, in 1/2^24 of the
  * light (times the skin's strength at use): the pixel loop's float work was a
  * third of the drawing. */
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#define BIG_BSS EXT_RAM_BSS_ATTR   /* PSRAM: internal RAM is short at boot */
+#else
+#define BIG_BSS
+#endif
 #define SPEC_N 256
-static int32_t s_spec3[SPEC_N + 2];   /* one over: rounding can just reach it */
+BIG_BSS static int32_t s_spec3[SPEC_N + 2];   /* one over: rounding can just reach it */
 static void spec_table(void)
 {
     if (s_spec3[SPEC_N]) return;

@@ -37,6 +37,7 @@ void bui_glow_set(bui_glow_t *g, bui_glow_mode_t mode, float level, uint32_t acc
 #define GLOW_FREE free
 #else
 #include "buddy_ui.h"
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "src/draw/lv_image_decoder_private.h"   /* the decoder's dsc */
 #include "src/misc/lv_area_private.h"            /* lv_area_intersect */
@@ -631,16 +632,17 @@ static bui_glow_send_fn s_send;
 static bui_glow_busy_fn s_busy;
 static SemaphoreHandle_t s_go;
 static volatile bool s_sending;
-static lv_area_t s_send_rects[SEND_MAX];
+/* In PSRAM: internal RAM is short at boot. */
+EXT_RAM_BSS_ATTR static lv_area_t s_send_rects[SEND_MAX];
 static volatile int s_send_n;
 static lv_area_t s_obj_coords;
 
 typedef struct {
     int x1, y1;
 } fill_arg_t;
-static fill_arg_t s_fill_args[SEND_MAX];
-static void *s_fill_argp[SEND_MAX];
-static int s_rect_xy[SEND_MAX][4];
+EXT_RAM_BSS_ATTR static fill_arg_t s_fill_args[SEND_MAX];
+EXT_RAM_BSS_ATTR static void *s_fill_argp[SEND_MAX];
+EXT_RAM_BSS_ATTR static int s_rect_xy[SEND_MAX][4];
 
 /* Rows of a rectangle in the panel's byte order (RGB565, bytes swapped). */
 static void fill_rows(uint8_t *dst, int stride, int row, int rows, void *arg)
