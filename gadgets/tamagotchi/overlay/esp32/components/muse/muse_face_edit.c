@@ -106,6 +106,14 @@ static const char *l_tilt(int i, char *b, size_t n)
     return N[i < 0 || i > 2 ? 0 : i];
 }
 
+static int n_charge(void) { return 3; }
+static const char *l_charge(int i, char *b, size_t n)
+{
+    (void)b; (void)n;
+    static const char *const N[] = { "Off", "Waves", "Glow bar" };
+    return N[i < 0 || i > 2 ? 0 : i];
+}
+
 static int n_clock(void) { return 4; }
 static const char *l_clock(int i, char *b, size_t n)
 {
@@ -184,6 +192,8 @@ static const category_t CATS[] = {
     CAT("Home", n_home, g_home, s_home, l_home, NULL, FOCUS_RIM, true, true, false),
     CAT("Glow", n_glow, g_glow, s_glow, l_glow, NULL, FOCUS_RIM, true, false, false),
     CAT("Glow colour", n_glow_colour, g_glow_colour, s_glow_colour, l_glow_colour, NULL, FOCUS_RIM, true, false, false),
+    CAT("Charging", n_charge, muse_settings_charge_view, muse_settings_set_charge_view, l_charge, NULL, FOCUS_STATUS,
+        false, false, false),
     CAT("Accent", n_accent, g_accent, s_accent, l_accent, c_accent, FOCUS_STATUS, false, true, true),
     CAT("Font", n_font, g_font, s_font, l_font, NULL, FOCUS_STATUS, false, true, true),
 };

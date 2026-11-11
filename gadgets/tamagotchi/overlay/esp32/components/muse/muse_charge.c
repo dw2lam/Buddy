@@ -17,6 +17,8 @@
 #include "esp_timer.h"
 #include "muse_state.h"
 #include "muse_ui.h"
+#include "muse_charge_view.h"
+#include "muse_settings.h"
 
 #define GREEN 0x30d158
 #define RED 0xff453a
@@ -27,7 +29,6 @@ static bool s_was, s_dim_shown;
 static int s_sim = -1, s_shown_pct = -1, s_shown_mw = -100;
 
 static void sweep(void *obj, int32_t v) { lv_arc_set_value(obj, (int16_t)v); }
-static void breathe(void *obj, int32_t v) { lv_obj_set_style_arc_opa(obj, (lv_opa_t)v, LV_PART_INDICATOR); }
 
 void muse_charge_build(lv_obj_t *face)
 {
@@ -60,23 +61,39 @@ static void colours(bool dim)
     lv_obj_set_style_arc_color(s_arc, lv_color_hex(c), LV_PART_INDICATOR);
     lv_obj_set_style_arc_color(s_arc, lv_color_hex(c), LV_PART_MAIN);
     lv_obj_set_style_arc_opa(s_arc, dim ? LV_OPA_10 : LV_OPA_20, LV_PART_MAIN);
-    lv_anim_delete(s_arc, breathe);
-    if (dim) {
-        lv_obj_set_style_arc_opa(s_arc, 90, LV_PART_INDICATOR);   /* faint, still */
-    } else {
-        /* A slow breath, ~3 s in and out. */
-        lv_anim_t a;
-        lv_anim_init(&a);
-        lv_anim_set_var(&a, s_arc);
-        lv_anim_set_exec_cb(&a, breathe);
-        lv_anim_set_values(&a, 255, 110);
-        lv_anim_set_duration(&a, 1500);
-        lv_anim_set_reverse_duration(&a, 1500);
-        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
-        lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
-        lv_anim_start(&a);
-    }
+    /* Still: a breathing ring redrew the whole rim every frame and made the
+     * face lag (the charging screen is where it moves now). */
+    lv_obj_set_style_arc_opa(s_arc, dim ? 90 : 230, LV_PART_INDICATOR);
     lv_obj_set_flag(s_info, LV_OBJ_FLAG_HIDDEN, dim);
+}
+
+/* The full-screen charging view: up when it's plugged in, and again after a
+ * while idle on the face while it charges; down on a touch (the view takes
+ * it), unplugging, a voice turn, leaving the face or sleep. */
+static void charge_view(muse_power_t p, bool charging, int pct)
+{
+    bool plugged = s_sim >= 0 || (p.usb && p.battery_pct >= 0);
+    bool face = muse_ui_face_idle();
+    static bool was_plugged;
+    bool just = plugged && !was_plugged;
+    was_plugged = plugged;
+    static int64_t shown_at;
+    int64_t now = esp_timer_get_time();
+    if (muse_charge_view_showing()) {
+        if (!plugged || !face) {
+            muse_charge_view_hide();
+        } else {
+            muse_charge_view_set(pct, charging);
+            /* Up for three minutes (the screen kept awake), then it sleeps as
+             * usual: a still number on an OLED for hours would mark it. */
+            if (now - shown_at < 3 * 60 * 1000000LL) muse_state_poke();
+        }
+        return;
+    }
+    if (!plugged || !face || muse_settings_charge_view() == MUSE_CHARGE_OFF) return;
+    if (just || muse_state_idle_secs() > 20) {
+        if (muse_charge_view_show(muse_settings_charge_view(), pct, charging)) shown_at = now;
+    }
 }
 
 void muse_charge_tick(void)
@@ -111,8 +128,7 @@ void muse_charge_tick(void)
         s_dim_shown = dim;
         colours(dim);
     } else if (!charging && s_was) {
-        lv_anim_delete(s_arc, breathe);
-        lv_obj_add_flag(s_arc, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(s_arc, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_info, LV_OBJ_FLAG_HIDDEN);
     } else if (charging) {
         if (pct != s_shown_pct) {
@@ -126,6 +142,7 @@ void muse_charge_tick(void)
         }
     }
     s_was = charging;
+    charge_view(p, charging, pct);
     if (charging && mw != s_shown_mw) {
         s_shown_mw = mw;
         char b[48];

@@ -129,7 +129,7 @@ set(MUSE_SRCS
     muse_voice.c muse_adpcm.c muse_settings.c muse_text.c muse_lang.c muse_chat_text.c
     muse_pixel_buddy.c muse_media.c muse_buttons.c muse_drawer.c muse_face_edit.c muse_weather.c
     muse_apps.c muse_ui.c muse_menu.c muse_settings_ui.c muse_keypad.c muse_qwerty.c muse_words.c
-    muse_swipe.c muse_quick.c muse_reply.c muse_map.c muse_nav.c muse_say.c muse_aod.c muse_charge.c muse_pet.c muse_care.c muse_spotify.c
+    muse_swipe.c muse_quick.c muse_reply.c muse_map.c muse_nav.c muse_say.c muse_aod.c muse_charge.c muse_charge_view.c muse_pet.c muse_care.c muse_spotify.c
     muse_scroll.c muse_boot.c muse_sdrecv.c muse_locate.c muse_clock.c muse_lv_mem.c)
 list(TRANSFORM MUSE_SRCS PREPEND "${MUSE_DIR}/")
 # The classic avatar, renamed as the firmware's CMake does (muse_pixel_buddy.c wraps it).

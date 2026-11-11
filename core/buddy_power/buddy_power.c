@@ -207,6 +207,19 @@ unsigned buddy_power_poll_key(void)
     return ev;
 }
 
+/* A LiPo cell's charge from its voltage at rest (mV to %), for when the
+ * fuel gauge hasn't learned the battery yet. */
+static int pct_from_mv(int mv)
+{
+    static const int MV[] = { 3300, 3500, 3600, 3650, 3700, 3750, 3800, 3900, 4000, 4100, 4200 };
+    static const int PCT[] = { 0, 5, 10, 20, 30, 40, 50, 65, 80, 90, 100 };
+    if (mv <= MV[0]) return 0;
+    for (int i = 1; i < (int)(sizeof(MV) / sizeof(MV[0])); i++) {
+        if (mv <= MV[i]) return PCT[i - 1] + (PCT[i] - PCT[i - 1]) * (mv - MV[i - 1]) / (MV[i] - MV[i - 1]);
+    }
+    return 100;
+}
+
 esp_err_t buddy_power_read_power(buddy_power_t *out)
 {
     uint8_t s1, s2, pct, hi, lo;
@@ -225,6 +238,18 @@ esp_err_t buddy_power_read_power(buddy_power_t *out)
     }
     if (battery && rd(REG_VBAT_H, &hi) == ESP_OK && rd(REG_VBAT_L, &lo) == ESP_OK) {
         out->battery_mv = (hi & 0x1F) << 8 | lo;
+    }
+    /* The chip's gauge needs a profile of this battery it hasn't got, and
+     * learns slowly (it said 5 % of a 60 % cell): the charge comes from the
+     * voltage instead, smoothed (a load or the radio dips it), less the
+     * ~80 mV it reads high while charging. */
+    static float mv_s;
+    if (battery && out->battery_mv > 3000 && out->battery_mv < 4500) {
+        float mv = (float)out->battery_mv - (out->charging ? 80.0f : 0.0f);
+        mv_s = mv_s > 0 ? mv_s + (mv - mv_s) * 0.15f : mv;
+        out->battery_pct = pct_from_mv((int)mv_s);
+    } else if (!battery) {
+        mv_s = 0;
     }
     /* Status2 bits[2:0]: 2 constant current, 3 constant voltage. */
     out->charge_mw = -1;
