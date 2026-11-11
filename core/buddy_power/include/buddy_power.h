@@ -67,4 +67,7 @@ unsigned buddy_power_poll_key(void);
 esp_err_t buddy_power_read_power(buddy_power_t *out);
 
 /* Soft power-off: the AXP2101 cuts every rail. PWR turns the board back on. */
+/* Bench: one AXP2101 register. */
+esp_err_t buddy_power_reg(uint8_t reg, uint8_t *val);
+esp_err_t buddy_power_reg_write(uint8_t reg, uint8_t val);
 esp_err_t buddy_power_power_off(void);

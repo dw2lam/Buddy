@@ -526,7 +526,7 @@ index d27f69e..8940fdd 100644
      /* Home Link owns the radios; these just hand it the saved settings. */
      muse_wifi_apply();
 diff --git a/esp32/components/muse/muse_audio.c b/esp32/components/muse/muse_audio.c
-index f165722..28e4e3c 100644
+index f165722..a31362a 100644
 --- a/esp32/components/muse/muse_audio.c
 +++ b/esp32/components/muse/muse_audio.c
 @@ -29,6 +29,7 @@
@@ -554,7 +554,76 @@ index f165722..28e4e3c 100644
          .channel = CHANNELS,
          .bits_per_sample = 16,
      };
-@@ -443,6 +445,57 @@ esp_err_t muse_audio_write(const int16_t *mono, size_t frames)
+@@ -418,6 +420,52 @@ esp_err_t muse_audio_read(int16_t *mono, size_t frames)
+     return ESP_OK;
+ }
+ 
++/*
++ * The speaker's tuning. It's small: below ~200 Hz it only buzzes and eats
++ * the amp's headroom, so a high-pass (2nd-order Butterworth, 180 Hz) takes
++ * that out; what's left gets 3 dB more and a soft limiter above 60 % of full
++ * scale, so it plays louder without hard clipping.
++ */
++#define TUNE_HP_HZ 180.0f
++#define TUNE_GAIN 1.41f
++#define TUNE_KNEE 0.6f
++static struct {
++    int rate;
++    float b0, b1, b2, a1, a2;
++    float x1, x2, y1, y2;
++} s_tune;
++
++static void tune_for(int rate)
++{
++    if (rate == s_tune.rate || rate <= 0) return;
++    float w = 2.0f * (float)M_PI * TUNE_HP_HZ / (float)rate, c = cosf(w), al = sinf(w) / (2.0f * 0.7071f);
++    float a0 = 1 + al;
++    s_tune.b0 = (1 + c) / 2 / a0;
++    s_tune.b1 = -(1 + c) / a0;
++    s_tune.b2 = (1 + c) / 2 / a0;
++    s_tune.a1 = -2 * c / a0;
++    s_tune.a2 = (1 - al) / a0;
++    s_tune.x1 = s_tune.x2 = s_tune.y1 = s_tune.y2 = 0;
++    s_tune.rate = rate;
++}
++
++static inline int16_t tune(int16_t in)
++{
++    float x = (float)in / 32768.0f;
++    float y = s_tune.b0 * x + s_tune.b1 * s_tune.x1 + s_tune.b2 * s_tune.x2 - s_tune.a1 * s_tune.y1 - s_tune.a2 * s_tune.y2;
++    s_tune.x2 = s_tune.x1;
++    s_tune.x1 = x;
++    s_tune.y2 = s_tune.y1;
++    s_tune.y1 = y;
++    y *= TUNE_GAIN;
++    float a = fabsf(y);
++    if (a > TUNE_KNEE) {
++        a = TUNE_KNEE + (1 - TUNE_KNEE) * tanhf((a - TUNE_KNEE) / (1 - TUNE_KNEE));
++        y = copysignf(a, y);
++    }
++    return (int16_t)(y * 32767.0f);
++}
++
+ esp_err_t muse_audio_write(const int16_t *mono, size_t frames)
+ {
+     if (muse_board->mic_init) {
+@@ -428,11 +476,13 @@ esp_err_t muse_audio_write(const int16_t *mono, size_t frames)
+     /* Speaker off still plays silence at the same pace, so captions timed to
+      * the audio scroll as if it were heard. */
+     bool mute = !muse_settings_speaker_on();
++    tune_for(s_rate);
+     while (frames) {
+         size_t n = frames > MUSE_AUDIO_CHUNK ? MUSE_AUDIO_CHUNK : frames;
+         for (size_t i = 0; i < n; i++) {
+-            s_out_stereo[2 * i] = mute ? 0 : mono[i];
+-            s_out_stereo[2 * i + 1] = mute ? 0 : mono[i];
++            int16_t v = mute ? 0 : tune(mono[i]);
++            s_out_stereo[2 * i] = v;
++            s_out_stereo[2 * i + 1] = v;
+         }
+         if (esp_codec_dev_write(s_spk, s_out_stereo, n * CHANNELS * sizeof(int16_t)) != ESP_CODEC_DEV_OK) {
+             return ESP_FAIL;
+@@ -443,6 +493,57 @@ esp_err_t muse_audio_write(const int16_t *mono, size_t frames)
      return ESP_OK;
  }
  
@@ -612,8 +681,81 @@ index f165722..28e4e3c 100644
  float muse_audio_dbfs(const int16_t *mono, size_t frames)
  {
      if (!frames) {
+@@ -463,6 +564,72 @@ float muse_audio_level(const int16_t *mono, size_t frames)
+     return l < 0 ? 0 : (l > 1 ? 1 : l);
+ }
+ 
++/* A soft note: two pure sines a hair apart (they shimmer against each
++ * other), a gentle swell in and a long fade, added into buf from `at`. */
++static void note(float *buf, int len, int at, float hz, float ms, float amp, float attack_ms)
++{
++    int n = (int)(MUSE_AUDIO_RATE * ms / 1000), atk = (int)(MUSE_AUDIO_RATE * attack_ms / 1000);
++    float p1 = 0, p2 = 0, d1 = 2.0f * (float)M_PI * hz / MUSE_AUDIO_RATE, d2 = d1 * 1.004f;
++    for (int i = 0; i < n && at + i < len; i++) {
++        float t = (float)i / n;
++        float in = i < atk ? (float)i / atk : 1.0f;
++        float env = in * in * (3 - 2 * in) * expf(-3.2f * t);   /* smooth swell, slow fade */
++        p1 += d1;
++        p2 += d2;
++        buf[at + i] += amp * env * 0.5f * (sinf(p1) + sinf(p2));
++    }
++}
++
++/* A light echo, for air round the notes. */
++static void echo(float *buf, int len, int delay, float gain)
++{
++    for (int i = len - 1; i >= delay; i--) buf[i] += gain * buf[i - delay];
++}
++
++/* Little sounds, soft and airy: a glowing two-note swell when it starts
++ * listening, a slow sparkle up when a reply comes, a low sigh when
++ * something fails. */
++void muse_audio_sfx(muse_sfx_t kind)
++{
++    enum { MAXN = MUSE_AUDIO_RATE * 900 / 1000 };
++    /* In PSRAM, never internal RAM (it starved boot). */
++    EXT_RAM_BSS_ATTR static float mix[MAXN];
++    EXT_RAM_BSS_ATTR static int16_t out[MAXN];
++    memset(mix, 0, sizeof(mix));
++    int len = 0;
++    const int ms = MUSE_AUDIO_RATE / 1000;
++    switch (kind) {
++    case MUSE_SFX_LISTEN:
++        note(mix, MAXN, 0, 659.3f, 420, 0.30f, 40);        /* E5 */
++        note(mix, MAXN, 70 * ms, 987.8f, 480, 0.26f, 50);  /* B5, a fifth up */
++        echo(mix, MAXN, 120 * ms, 0.28f);
++        len = 620 * ms;
++        break;
++    case MUSE_SFX_REPLY:
++        note(mix, MAXN, 0, 523.3f, 600, 0.20f, 25);         /* C5 */
++        note(mix, MAXN, 85 * ms, 659.3f, 600, 0.20f, 25);   /* E5 */
++        note(mix, MAXN, 170 * ms, 784.0f, 620, 0.20f, 25);  /* G5 */
++        note(mix, MAXN, 255 * ms, 1046.5f, 700, 0.18f, 30); /* C6 */
++        echo(mix, MAXN, 140 * ms, 0.3f);
++        len = 880 * ms;
++        break;
++    case MUSE_SFX_ERROR:
++        note(mix, MAXN, 0, 392.0f, 420, 0.28f, 40);         /* G4 */
++        note(mix, MAXN, 160 * ms, 329.6f, 560, 0.28f, 50);  /* E4 */
++        echo(mix, MAXN, 130 * ms, 0.22f);
++        len = 760 * ms;
++        break;
++    default:
++        return;
++    }
++    if (len > MAXN) len = MAXN;
++    for (int i = 0; i < len; i++) {
++        float v = mix[i];
++        out[i] = (int16_t)((v > 1 ? 1 : v < -1 ? -1 : v) * 44000.0f);   /* peaks ~-9 dBFS: under speech */
++    }
++    muse_audio_write(out, (size_t)len);
++}
++
+ void muse_audio_chirp(int rising)
+ {
+     enum { MS = 90, N = MUSE_AUDIO_RATE * MS / 1000 };
 diff --git a/esp32/components/muse/muse_audio.h b/esp32/components/muse/muse_audio.h
-index ed115e8..f396e49 100644
+index ed115e8..2d1fadc 100644
 --- a/esp32/components/muse/muse_audio.h
 +++ b/esp32/components/muse/muse_audio.h
 @@ -52,6 +52,13 @@ esp_err_t muse_audio_read(int16_t *mono, size_t frames);
@@ -630,6 +772,13 @@ index ed115e8..f396e49 100644
  /* RMS of a buffer in dBFS (-100 for silence). */
  float muse_audio_dbfs(const int16_t *mono, size_t frames);
  
+@@ -60,3 +67,6 @@ float muse_audio_level(const int16_t *mono, size_t frames);
+ 
+ /* Short UI chirp: rising for "go", falling for "done". */
+ void muse_audio_chirp(int rising);
++/* Little sounds (blocking, ~0.2-0.4 s). */
++typedef enum { MUSE_SFX_LISTEN, MUSE_SFX_REPLY, MUSE_SFX_ERROR } muse_sfx_t;
++void muse_audio_sfx(muse_sfx_t kind);
 diff --git a/esp32/components/muse/muse_chat.h b/esp32/components/muse/muse_chat.h
 index 48f0e25..de5c398 100644
 --- a/esp32/components/muse/muse_chat.h
@@ -948,7 +1097,7 @@ index a042333..7a80925 100644
  bool muse_console_write(const void *buf, size_t n);
  /* A USB host is reading the port. A UART bridge can't tell: false. */
 diff --git a/esp32/components/muse/muse_input.c b/esp32/components/muse/muse_input.c
-index 7c579bb..adb34f2 100644
+index 7c579bb..2d30e7c 100644
 --- a/esp32/components/muse/muse_input.c
 +++ b/esp32/components/muse/muse_input.c
 @@ -15,15 +15,29 @@
@@ -1179,7 +1328,7 @@ index 7c579bb..adb34f2 100644
  static bool console_command(char *line, bool whole)
  {
      if (whole && s_console_hook && s_console_hook(line)) {
-@@ -880,6 +985,501 @@ static bool console_command(char *line, bool whole)
+@@ -880,6 +985,526 @@ static bool console_command(char *line, bool whole)
          return true;
      }
  #endif
@@ -1539,6 +1688,31 @@ index 7c579bb..adb34f2 100644
 +        fflush(stdout);
 +        return true;
 +    }
++    if (!strncmp(line, "pmu.w=", 6)) {
++        extern esp_err_t buddy_power_reg_write(uint8_t reg, uint8_t val);
++        unsigned r = 0, v = 0;
++        if (sscanf(line + 6, "%x,%x", &r, &v) == 2) {
++            printf("@pmu.w %02x=%02x %s\n", r, v, esp_err_to_name(buddy_power_reg_write((uint8_t)r, (uint8_t)v)));
++            fflush(stdout);
++        }
++        return true;
++    }
++    if (!strcmp(line, "pmu")) {
++        /* Bench: the power chip's state registers. */
++        extern esp_err_t buddy_power_reg(uint8_t reg, uint8_t *val);
++        static const uint8_t R[] = { 0x00, 0x01, 0x02, 0x10, 0x12, 0x13, 0x14, 0x15, 0x16, 0x18, 0x24, 0x30, 0x34, 0x35,
++                                     0x36, 0x37, 0x38, 0x39, 0x48, 0x49, 0x4A, 0x50, 0x52, 0x53, 0x54, 0x55, 0x61, 0x62,
++                                     0x63, 0x64, 0x65, 0x68, 0x69, 0xA4 };
++        printf("@pmu");
++        for (size_t i = 0; i < sizeof(R); i++) {
++            uint8_t v = 0;
++            if (buddy_power_reg(R[i], &v) == ESP_OK) printf(" %02x=%02x", R[i], v);
++            else printf(" %02x=??", R[i]);
++        }
++        printf("\n");
++        fflush(stdout);
++        return true;
++    }
 +    if (!strncmp(line, "avnodraw=", 9)) {
 +        extern volatile bool muse_pixel_bench_nodraw;
 +        muse_pixel_bench_nodraw = line[9] == '1';
@@ -1681,7 +1855,7 @@ index 7c579bb..adb34f2 100644
      if (!strcmp(line, "status")) {
          size_t cap = 1024;   /* long SSID, host and VM names escaped: past 512 */
          char *json = heap_caps_malloc(cap, MUSE_BIG_CAPS);
-@@ -922,6 +1522,14 @@ static bool console_command(char *line, bool whole)
+@@ -922,6 +1547,14 @@ static bool console_command(char *line, bool whole)
          muse_ui_bench_demo(!strcmp(line, "ui.demo=1"));
          return true;
      }
@@ -5013,7 +5187,7 @@ index a671bbc..59bb162 100644
  void muse_ui_bench_demo(bool enabled);
  #endif
 diff --git a/esp32/components/muse/muse_voice.c b/esp32/components/muse/muse_voice.c
-index 3765547..a89e1c3 100644
+index 3765547..fb695c5 100644
 --- a/esp32/components/muse/muse_voice.c
 +++ b/esp32/components/muse/muse_voice.c
 @@ -415,6 +415,26 @@ static bool record(bool barge_in, size_t *held, char *why, size_t cap)
@@ -5063,7 +5237,23 @@ index 3765547..a89e1c3 100644
      int64_t t0 = esp_timer_get_time();
      *delivered = false;
      for (;;) {
-@@ -469,6 +492,50 @@ static bool hatch_reply(bool *delivered)
+@@ -449,6 +472,7 @@ static bool hatch_reply(bool *delivered)
+                 }
+                 break;
+             case MUSE_HATCH_EV_REPLY:
++                if (!replied && !speaking) muse_audio_sfx(MUSE_SFX_REPLY);   /* it's answered */
+                 replied = *delivered = true;
+                 /* Once speech starts, the caption follows it. The event only
+                  * has room for the page's start; the page itself comes below. */
+@@ -462,6 +486,7 @@ static bool hatch_reply(bool *delivered)
+                 break;
+             case MUSE_HATCH_EV_ERROR:
+                 ESP_LOGW(TAG, "muse: %s", text);
++                muse_audio_sfx(MUSE_SFX_ERROR);
+                 muse_state_set_level(0);
+                 go_idle(text);
+                 return false;
+@@ -469,6 +494,50 @@ static bool hatch_reply(bool *delivered)
                  break;
              }
          }
@@ -5114,7 +5304,7 @@ index 3765547..a89e1c3 100644
          if (got_event(MUSE_PTT_DOWN)) {
              ESP_LOGI(TAG, "reply interrupted");
              muse_hatch_turn_cancel();
-@@ -485,15 +552,18 @@ static bool hatch_reply(bool *delivered)
+@@ -485,15 +554,18 @@ static bool hatch_reply(bool *delivered)
              muse_state_set_level(muse_audio_level(buf, n));
              muse_audio_write(buf, n);
              played += n;
@@ -5134,7 +5324,7 @@ index 3765547..a89e1c3 100644
              muse_state_set_caption("%s", page);
          }
      }
-@@ -525,6 +595,11 @@ static void too_short(void)
+@@ -525,6 +597,11 @@ static void too_short(void)
  {
      muse_state_set_progress(0);
      muse_state_set_mode(MUSE_MODE_IDLE);
@@ -5146,7 +5336,7 @@ index 3765547..a89e1c3 100644
      muse_state_set_hint("HOLD LONGER TO TALK");
  }
  
-@@ -1160,6 +1235,27 @@ static void run_call(bool ptt, size_t waking_chunks)
+@@ -1160,6 +1237,27 @@ static void run_call(bool ptt, size_t waking_chunks)
  }
  #endif
  
@@ -5174,7 +5364,7 @@ index 3765547..a89e1c3 100644
  static void voice_task(void *arg)
  {
      bool pending_down = false;
-@@ -1186,6 +1282,16 @@ static void voice_task(void *arg)
+@@ -1186,6 +1284,16 @@ static void voice_task(void *arg)
                  continue;
              }
  #endif
@@ -5191,7 +5381,7 @@ index 3765547..a89e1c3 100644
              set_resting(rest);
              /* On battery Wi-Fi rests with the codecs, and between turns dozes
               * between beacons as xiaozhi's idle does; a press wakes it fully. */
-@@ -1217,6 +1323,29 @@ static void voice_task(void *arg)
+@@ -1217,6 +1325,29 @@ static void voice_task(void *arg)
                  muse_audio_loopback_test(muse_settings_volume());
                  pre_reset();
              }
@@ -5221,6 +5411,20 @@ index 3765547..a89e1c3 100644
              /* The 20 ms read paces this loop. */
              idle_capture();
              if (xQueueReceive(s_queue, &ev, 0) != pdTRUE) {
+@@ -1263,7 +1394,12 @@ static void voice_task(void *arg)
+         }
+         size_t held;
+         char why[96];
+-        bool ok = record(pending_down, &held, why, sizeof(why));
++        /* Held long enough: a little sound says it's listening. Its echo is
++         * no part of the note: no pre-roll, and the first 200 ms after it go
++         * (as after a barge-in). */
++        muse_audio_sfx(MUSE_SFX_LISTEN);
++        pre_reset();
++        bool ok = record(true, &held, why, sizeof(why));
+         pending_down = false;
+         if (short_press(held) && !wake) {
+             muse_hatch_turn_cancel();
 diff --git a/esp32/components/muse/muse_voice.h b/esp32/components/muse/muse_voice.h
 index 81fc817..00d6463 100644
 --- a/esp32/components/muse/muse_voice.h

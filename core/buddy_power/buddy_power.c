@@ -30,6 +30,8 @@ static const char *TAG = "buddy_power";
 #define REG_PWROFF_EN 0x22      /* bit1 = power off when PWR is held past the hold-off */
 #define REG_IRQ_LEVEL 0x27      /* bits[3:2] power-key hold-to-off time */
 #define REG_ADC_ENABLE 0x30     /* bit0 = battery voltage */
+#define REG_MODULE_EN 0x18      /* bit3 = fuel gauge, bit1 = charger */
+#define REG_BAT_DET 0x68        /* bit0 = battery detection */
 #define REG_VBAT_H 0x34         /* bits[4:0]; 1 mV per count with REG_VBAT_L */
 #define REG_VBAT_L 0x35
 #define REG_INTEN1 0x40        /* three enable registers, then three status */
@@ -109,6 +111,13 @@ esp_err_t buddy_power_init(i2c_master_bus_handle_t bus, bool key_irqs)
 
     ESP_RETURN_ON_ERROR(rd(REG_ADC_ENABLE, &v), TAG, "read adc enable");
     ESP_RETURN_ON_ERROR(wr(REG_ADC_ENABLE, v | 0x01), TAG, "enable battery voltage");
+    /* Battery detection and the fuel gauge: off, the chip reports no battery
+     * (STATUS1 bit3 clear) and no percentage, whatever is plugged in. */
+    uint8_t det = 0, mod = 0;
+    if (rd(REG_BAT_DET, &det) == ESP_OK && !(det & 0x01)) wr(REG_BAT_DET, det | 0x01);
+    if (rd(REG_MODULE_EN, &mod) == ESP_OK && (mod & 0x08) != 0x08) wr(REG_MODULE_EN, mod | 0x08);
+    ESP_LOGI(TAG, "battery detection %s, fuel gauge %s, charger %s (BAT_DET %02x, MODULE_EN %02x)",
+             det & 1 ? "was on" : "turned on", mod & 0x08 ? "was on" : "turned on", mod & 0x02 ? "on" : "off", det, mod);
 
     uint8_t common = 0, en = 0, off = 0;
     rd(REG_COMMON_CFG, &common);
@@ -228,6 +237,23 @@ esp_err_t buddy_power_read_power(buddy_power_t *out)
         if (ma) out->charge_mw = out->battery_mv * ma / 1000;
     }
     return ESP_OK;
+}
+
+esp_err_t buddy_power_reg(uint8_t reg, uint8_t *val)
+{
+    if (!s_dev) return ESP_ERR_INVALID_STATE;
+    return rd(reg, val);
+}
+
+/* Bench: write a settings register; only ones that can't cut the rails. */
+esp_err_t buddy_power_reg_write(uint8_t reg, uint8_t val)
+{
+    static const uint8_t OK[] = { 0x18, 0x30, 0x50, 0x52, 0x53, 0x54, 0x55, 0x61, 0x62, 0x63, 0x64, 0x68 };
+    if (!s_dev) return ESP_ERR_INVALID_STATE;
+    for (size_t i = 0; i < sizeof(OK); i++) {
+        if (OK[i] == reg) return wr(reg, val);
+    }
+    return ESP_ERR_NOT_ALLOWED;
 }
 
 esp_err_t buddy_power_power_off(void)
