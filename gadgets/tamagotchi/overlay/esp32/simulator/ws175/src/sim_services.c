@@ -668,9 +668,9 @@ size_t muse_hatch_turn_read(int16_t *pcm, size_t frames, int wait_ms)
     return n;
 }
 
-bool muse_hatch_turn_busy(void) { return false; }
+bool muse_chat_turn_busy(void) { return false; }
 
-float muse_hatch_turn_progress(size_t played)
+float muse_chat_turn_progress(size_t played)
 {
     (void)played;
     pthread_mutex_lock(&s_hlock);

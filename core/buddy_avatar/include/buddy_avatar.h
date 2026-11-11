@@ -83,6 +83,8 @@ typedef enum {
 void buddy_avatar_express(buddy_avatar_t *a, buddy_av_expr_t e, float secs);
 void buddy_avatar_set_mood(buddy_avatar_t *a, buddy_av_expr_t mood);
 buddy_av_expr_t buddy_avatar_expression(const buddy_avatar_t *a);   /* what it shows now */
+/* Messes beside it (0..3), till cleaned. */
+void buddy_avatar_set_poop(buddy_avatar_t *a, int n);
 
 void buddy_avatar_step(buddy_avatar_t *a, float dt);
 

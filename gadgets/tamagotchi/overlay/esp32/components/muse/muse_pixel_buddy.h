@@ -39,6 +39,7 @@ void muse_pixel_set_mood(int expr);
 void muse_pixel_dizzy(void);
 void muse_pixel_poke(void);
 void muse_pixel_pet_asleep(bool asleep);
+void muse_pixel_set_poop(int n);
 /* The colour and fur tables into internal RAM (~8.6 KB): faster drawing. */
 bool muse_pixel_fast_tables(void);
 /* The music player's beat, so the avatar dances along. bpm 0: it stopped. */

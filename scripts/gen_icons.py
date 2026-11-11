@@ -323,6 +323,34 @@ def stream():
     arc(d, 24, 24, 21, -35, 35, 3.2)
     return im
 
+def drop():
+    im, d = canvas()
+    circle(d, 24, 30, 11)
+    poly(d, [(24, 6), (13.5, 27), (34.5, 27)])
+    return im
+
+def bubbles():
+    im, d = canvas()
+    ring(d, 18, 28, 10, 3)
+    ring(d, 33, 17, 7, 3)
+    ring(d, 34, 35, 5, 2.8)
+    return im
+
+def pill():
+    im, d = canvas()
+    # a capsule on the slant, one half solid
+    pts = [(10, 32), (32, 10)]
+    line(d, pts, 13)
+    line(d, [(14, 28), (21, 21)], 6.5, OFF)
+    return im
+
+def heart():
+    im, d = canvas()
+    circle(d, 17, 19, 9)
+    circle(d, 31, 19, 9)
+    poly(d, [(8.6, 22), (39.4, 22), (24, 40)])
+    return im
+
 def food():
     im, d = canvas()
     circle(d, 18, 29, 11.5)
@@ -344,7 +372,7 @@ def ball():
 SMALL = [('speaker', speaker), ('speaker_off', speaker_off), ('mic_line', mic_line), ('power', power),
          ('wifi', wifi), ('moon', moon), ('airplay', airplay), ('aod', aod), ('torch', torch), ('sun', sun),
          ('clock', clock), ('calendar', calendar), ('cloud', cloud), ('keyboard', keyboard),
-         ('car', car), ('walk', walk), ('bike', bike), ('search', search), ('food', food), ('ball', ball)]
+         ('car', car), ('walk', walk), ('bike', bike), ('search', search), ('food', food), ('ball', ball), ('drop', drop), ('bubbles', bubbles), ('pill', pill), ('heart', heart)]
 SMALL_PX = 28
 
 GLYPHS = [('mic', mic), ('notes', notes), ('music', music), ('map', maps), ('chat', chat),

@@ -67,6 +67,7 @@ struct buddy_avatar {
     float rolled;                             /* rolling round the screen, radians */
     bool calm;                                /* being edited: holds still */
     int expr, mood;                           /* buddy_av_expr_t: a timed face, and the resting one */
+    int poop;                                 /* messes beside it */
     float expr_left;                          /* seconds the timed face has left */
     bool eye_happy;                           /* ^^ eyes this frame */
     int nshapes;                              /* this frame's hearts, z's, drops, blush */
@@ -263,6 +264,7 @@ void buddy_avatar_express(buddy_avatar_t *a, buddy_av_expr_t e, float secs)
 }
 
 void buddy_avatar_set_mood(buddy_avatar_t *a, buddy_av_expr_t mood) { a->mood = mood; }
+void buddy_avatar_set_poop(buddy_avatar_t *a, int n) { a->poop = n < 0 ? 0 : n > 3 ? 3 : n; }
 
 buddy_av_expr_t buddy_avatar_expression(const buddy_avatar_t *a)
 {
@@ -517,7 +519,7 @@ static void insert_x(buddy_avatar_t *a, int row, float x, float w)
     a->nx[row] = (uint8_t)(n + 1);
 }
 
-enum { SH_HEART, SH_Z, SH_DROP, SH_BLUSH };
+enum { SH_HEART, SH_Z, SH_DROP, SH_BLUSH, SH_POOP };
 
 static void add_shape(buddy_avatar_t *a, int kind, float x, float y, float s, uint32_t rgb, float alpha)
 {
@@ -539,6 +541,13 @@ static void express_face(buddy_avatar_t *a, float b, float R)
     a->eye_happy = false;
     a->nshapes = 0;
     if (a->calm) return;
+    /* Messes on the floor beside it, a little steam over them. */
+    if (a->state == BUDDY_AV_IDLE || a->state == BUDDY_AV_SLEEPING) {
+        static const float SIDE[3] = { 1.0f, -1.0f, 1.3f };
+        for (int i = 0; i < a->poop; i++) {
+            add_shape(a, SH_POOP, a->cx + SIDE[i] * R, a->cy + 0.62f * R + 0.06f * R * (i == 2), 0.15f * R, 0x8a5a33, 1);
+        }
+    }
     if (a->state == BUDDY_AV_SLEEPING) {
         /* Asleep: z's drift up and away. */
         for (int i = 0; i < 3; i++) {
@@ -963,6 +972,14 @@ static bool in_shape(int kind, float u, float v, float s)
     }
     case SH_BLUSH:
         return u * u / (s * s) + v * v / (0.36f * s * s) <= 1;
+    case SH_POOP: {
+        /* Three soft tiers, smaller up the swirl, and a tip. */
+        float e0 = u * u / (s * s) + (v - 0.45f * s) * (v - 0.45f * s) / (0.2f * s * s);
+        float e1 = u * u / (0.6f * s * s) + v * v / (0.14f * s * s);
+        float e2 = u * u / (0.3f * s * s) + (v + 0.4f * s) * (v + 0.4f * s) / (0.09f * s * s);
+        float tip = (u - 0.1f * s) * (u - 0.1f * s) / (0.05f * s * s) + (v + 0.72f * s) * (v + 0.72f * s) / (0.05f * s * s);
+        return e0 <= 1 || e1 <= 1 || e2 <= 1 || tip <= 1;
+    }
     }
     return false;
 }

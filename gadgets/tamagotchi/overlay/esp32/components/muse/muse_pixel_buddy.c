@@ -123,6 +123,10 @@ void muse_pixel_dizzy(void)
 {
     if (s_av && !s_classic) buddy_avatar_shake(s_av);
 }
+void muse_pixel_set_poop(int n)
+{
+    if (s_av && !s_classic) buddy_avatar_set_poop(s_av, n);
+}
 void muse_pixel_poke(void)
 {
     if (s_av && !s_classic) buddy_avatar_poke(s_av);
