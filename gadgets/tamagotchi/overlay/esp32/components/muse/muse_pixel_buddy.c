@@ -77,7 +77,30 @@ void muse_pixel_music(float bpm, float level)
 
 bool muse_pixel_smooth(void) { return !s_classic && s_av; }
 
-void muse_pixel_bbox(int *x0, int *y0, int *x1, int *y1) { buddy_avatar_bbox(s_av, x0, y0, x1, y1); }
+#define RGB565(rgb) (uint16_t)((((rgb) >> 19 & 0x1f) << 11) | (((rgb) >> 10 & 0x3f) << 5) | ((rgb) >> 3 & 0x1f))
+#define LCD_PAPER 0xb7c29a
+#define LCD_INK 0x262b1f
+#define LCD_GHOST 0xa6b18b   /* the faint shadow an LCD's dots cast on the paper */
+#define LCD_CELL 12          /* screen pixels a dot of the matrix takes, gap included */
+#define LCD_GAP 2
+
+static int s_look;
+
+void muse_pixel_bbox(int *x0, int *y0, int *x1, int *y1)
+{
+    buddy_avatar_bbox(s_av, x0, y0, x1, y1);
+    if (s_look == MUSE_LOOK_LCD) {
+        /* Whole dots, and their shadows. */
+        *x0 = *x0 / LCD_CELL * LCD_CELL - LCD_CELL;
+        *y0 = *y0 / LCD_CELL * LCD_CELL - LCD_CELL;
+        *x1 = *x1 / LCD_CELL * LCD_CELL + 2 * LCD_CELL;
+        *y1 = *y1 / LCD_CELL * LCD_CELL + 2 * LCD_CELL;
+        if (*x0 < 0) *x0 = 0;
+        if (*y0 < 0) *y0 = 0;
+        if (*x1 > s_size - 1) *x1 = s_size - 1;
+        if (*y1 > s_size - 1) *y1 = s_size - 1;
+    }
+}
 
 uint32_t muse_pixel_accent(muse_mode_t mode)
 {
@@ -227,19 +250,150 @@ void muse_pixel_set_size(int px)
 static volatile uint32_t s_draw_us;
 volatile bool muse_pixel_bench_nodraw;   /* bench: fill, not draw (timing the rest) */
 
-void muse_pixel_scale(uint16_t *dst, int stride_px, int x0, int x1, int y0, int y1)
+static void draw_raw(uint16_t *dst, int stride_px, int x0, int x1, int y0, int y1)
 {
     if (s_classic || !s_av) {
         classic_pixel_scale(dst, stride_px, x0, x1, y0, y1);
+    } else if (muse_pixel_bench_nodraw) {
+        for (int y = y0; y <= y1; y++) memset(dst + (y - y0) * stride_px, 0x18, (size_t)(x1 - x0 + 1) * 2);
     } else {
-        int64_t t0 = esp_timer_get_time();
-        if (muse_pixel_bench_nodraw) {
-            for (int y = y0; y <= y1; y++) memset(dst + (y - y0) * stride_px, 0x18, (size_t)(x1 - x0 + 1) * 2);
-        } else {
-            buddy_avatar_draw(s_av, dst, stride_px, x0, x1, y0, y1);
-        }
-        s_draw_us += (uint32_t)(esp_timer_get_time() - t0);
+        buddy_avatar_draw(s_av, dst, stride_px, x0, x1, y0, y1);
     }
+}
+
+/* ---- Retro looks ---- */
+
+void muse_pixel_set_look(int look) { s_look = look; }
+int muse_pixel_look(void) { return s_look; }
+
+
+uint16_t muse_pixel_bg565(void) { return s_look == MUSE_LOOK_LCD ? RGB565(LCD_PAPER) : 0; }
+
+static inline int lum565(uint16_t c)
+{
+    int r = (c >> 11 & 0x1f) << 3, g = (c >> 5 & 0x3f) << 2, b = (c & 0x1f) << 3;
+    return (77 * r + 150 * g + 29 * b) >> 8;
+}
+
+/* Phosphor: brightness to a green ramp, every third row a dark scanline. */
+static void phosphor(uint16_t *dst, int stride_px, int x0, int x1, int y0, int y1)
+{
+    static uint16_t ramp[64], dim[64];
+    if (!ramp[63]) {
+        for (int i = 0; i < 64; i++) {
+            float v = (float)i / 63.0f, k = powf(v, 0.8f);
+            /* Dark green to the tube's green, a touch of white at the top. */
+            int r = (int)(0x08 + k * (0x30 - 0x08) + (v > 0.85f ? (v - 0.85f) / 0.15f * 0x60 : 0));
+            int g = (int)(0x14 + k * (0xff - 0x14));
+            int b = (int)(0x0a + k * (0x7a - 0x0a) + (v > 0.85f ? (v - 0.85f) / 0.15f * 0x40 : 0));
+            if (i == 0) r = g = b = 0;
+            ramp[i] = RGB565((uint32_t)(r << 16 | g << 8 | b));
+            dim[i] = RGB565((uint32_t)((r * 5 / 10) << 16 | (g * 5 / 10) << 8 | (b * 5 / 10)));
+        }
+    }
+    for (int y = y0; y <= y1; y++) {
+        uint16_t *row = dst + (y - y0) * stride_px;
+        const uint16_t *lut = y % 3 == 2 ? dim : ramp;
+        for (int x = 0; x <= x1 - x0; x++) {
+            uint16_t c = row[x];
+            row[x] = c ? lut[lum565(c) >> 2] : 0;
+        }
+    }
+}
+
+/*
+ * LCD: Muse sampled once a dot (its middle) and drawn as a pocket pet's
+ * sprite: its outline and its eyes and mouth in ink, its body left as paper,
+ * each lit dot casting a faint shadow a few pixels down and right. The
+ * samples go in buffers of the call's own: two draw units can be in here at
+ * once.
+ */
+enum { DOT_NONE, DOT_BODY, DOT_MARK };   /* nothing, its body, a dark mark on it */
+
+static inline uint8_t dot_class(uint16_t c)
+{
+    int l = lum565(c);
+    return l < 8 ? DOT_NONE : l < 40 ? DOT_MARK : DOT_BODY;
+}
+
+static void lcd(uint16_t *dst, int stride_px, int x0, int x1, int y0, int y1)
+{
+    const int C = LCD_CELL, D = LCD_CELL - LCD_GAP, SH = 3;
+    uint16_t paper = RGB565(LCD_PAPER), ink = RGB565(LCD_INK), ghost = RGB565(LCD_GHOST);
+    /* The call's dots, one more round them for the shadows, and one more
+     * again for telling an edge. */
+    int cx0 = x0 / C - 1, cx1 = x1 / C, cy0 = y0 / C - 1, cy1 = y1 / C;
+    int ncx = cx1 - cx0 + 1, ncy = cy1 - cy0 + 1;
+    int gx0 = cx0 - 1, gy0 = cy0 - 1, gnx = ncx + 2, gny = ncy + 2;
+    int rw = gnx * C;
+    uint8_t *cls = heap_caps_malloc((size_t)(gnx * gny + ncx * ncy), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    uint16_t *line = heap_caps_malloc((size_t)rw * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!cls || !line) {
+        heap_caps_free(cls);
+        heap_caps_free(line);
+        for (int y = y0; y <= y1; y++)
+            for (int x = 0; x <= x1 - x0; x++) dst[(y - y0) * stride_px + x] = paper;
+        return;
+    }
+    uint8_t *lit = cls + gnx * gny;
+    int lim = s_size - 1;
+    for (int j = 0; j < gny; j++) {
+        uint8_t *c = cls + j * gnx;
+        int sy = (gy0 + j) * C + D / 2;
+        memset(c, DOT_NONE, (size_t)gnx);
+        if (sy < 0 || sy > lim) continue;
+        int sx0 = gx0 * C < 0 ? 0 : gx0 * C, sx1 = (gx0 + gnx) * C - 1;
+        if (sx1 > lim) sx1 = lim;
+        if (sx0 > sx1) continue;
+        memset(line, 0, (size_t)rw * 2);   /* the avatar draws only what it covers */
+        draw_raw(line, rw, sx0, sx1, sy, sy);
+        for (int i = 0; i < gnx; i++) {
+            int sx = (gx0 + i) * C + D / 2;
+            if (sx >= sx0 && sx <= sx1) c[i] = dot_class(line[sx - sx0]);
+        }
+    }
+    for (int j = 0; j < ncy; j++) {
+        for (int i = 0; i < ncx; i++) {
+            const uint8_t *c = cls + (j + 1) * gnx + (i + 1);
+            /* An edge: body with nothing beside it, corners counted, so the
+             * outline closes round a curve. */
+            bool edge = false;
+            for (int dy = -1; dy <= 1 && !edge; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                    if (c[dy * gnx + dx] == DOT_NONE) { edge = true; break; }
+            lit[j * ncx + i] = *c == DOT_MARK || (*c == DOT_BODY && edge);
+        }
+    }
+    for (int y = y0; y <= y1; y++) {
+        uint16_t *row = dst + (y - y0) * stride_px;
+        int cy = y / C - cy0, iy = y % C;
+        int gy = y - SH, gcy = gy >= 0 ? gy / C - cy0 : -1, giy = gy >= 0 ? gy % C : C;
+        for (int x = x0; x <= x1; x++) {
+            int cx = x / C - cx0, ix = x % C;
+            uint16_t c = paper;
+            if (iy < D && ix < D && lit[cy * ncx + cx]) {
+                c = ink;
+            } else if (giy < D && x >= SH) {
+                int gx = x - SH, gcx = gx / C - cx0;
+                if (gx % C < D && gcy >= 0 && gcx >= 0 && lit[gcy * ncx + gcx]) c = ghost;
+            }
+            row[x - x0] = c;
+        }
+    }
+    heap_caps_free(cls);
+    heap_caps_free(line);
+}
+
+void muse_pixel_scale(uint16_t *dst, int stride_px, int x0, int x1, int y0, int y1)
+{
+    int64_t t0 = esp_timer_get_time();
+    if (s_look == MUSE_LOOK_LCD) {
+        lcd(dst, stride_px, x0, x1, y0, y1);
+    } else {
+        draw_raw(dst, stride_px, x0, x1, y0, y1);
+        if (s_look == MUSE_LOOK_PHOSPHOR) phosphor(dst, stride_px, x0, x1, y0, y1);
+    }
+    s_draw_us += (uint32_t)(esp_timer_get_time() - t0);
 }
 
 void muse_pixel_classic_preview(uint16_t *px, int size)

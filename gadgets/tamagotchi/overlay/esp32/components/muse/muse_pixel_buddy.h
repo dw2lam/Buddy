@@ -48,3 +48,11 @@ void muse_pixel_music(float bpm, float level);
 /* The stock Muse avatar, size x size RGB565, for a picker tile. */
 void muse_pixel_classic_preview(uint16_t *px, int size);
 void muse_pixel_stats(uint32_t *draw_us, uint32_t *step_us);
+
+/* Retro looks over Muse's pixels (the Field and Pocket homes, muse_retro.c):
+ * green phosphor with scanlines, or an LCD's dot matrix in ink on paper. */
+enum { MUSE_LOOK_NONE, MUSE_LOOK_PHOSPHOR, MUSE_LOOK_LCD };
+void muse_pixel_set_look(int look);
+int muse_pixel_look(void);
+/* What's behind Muse, as RGB565: black, or the LCD's paper. */
+uint16_t muse_pixel_bg565(void);

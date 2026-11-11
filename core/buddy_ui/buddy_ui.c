@@ -67,6 +67,36 @@ static const bui_theme_t THEMES[] = {
         .home = BUI_HOME_CLASSIC,
         .glow_style = BUI_GLOW_BEAM, .glow_palette = BUI_GLOW_ACCENT,
     },
+    {
+        /* A wrist computer from a ruined future: one green, square, quick. */
+        .name = "Field",
+        .background = 0x000000, .grouped = 0x04200e, .grouped_pressed = 0x0a3d1d,
+        .label = 0x1bff80, .secondary_label = 0x12a854, .tertiary_label = 0x0a6030,
+        .separator = 0x0a3d1d, .fill = 0x0c4a27,
+        .red = 0xff6a3d, .orange = 0xffc23d, .green = 0x1bff80, .blue = 0x5cffd0,
+        .tint_name = "Tube", .tint = 0x1bff80,
+        .radius_row = 2, .radius_control = 2,
+        .icon_shape = BUI_ICON_SQUARE,
+        .family = 0, .title_spacing = 2, .uppercase_headers = true,
+        .push_ms = 120, .press_ms = 40,
+        .home = BUI_HOME_FIELD,
+        .glow_style = BUI_GLOW_PULSE, .glow_palette = BUI_GLOW_GREEN,
+    },
+    {
+        /* A 90s pocket pet: the face is its LCD, the rest in its olive. */
+        .name = "Pocket",
+        .background = 0x000000, .grouped = 0x24281c, .grouped_pressed = 0x3a4030,
+        .label = 0xd2dbb6, .secondary_label = 0x96a07e, .tertiary_label = 0x626a50,
+        .separator = 0x343a2a, .fill = 0x3a4030,
+        .red = 0xe0705a, .orange = 0xe0b05a, .green = 0xa8c070, .blue = 0x8fb0b8,
+        .tint_name = "LCD", .tint = 0xc4d48c,
+        .radius_row = 10, .radius_control = 8,
+        .icon_shape = BUI_ICON_SQUIRCLE,
+        .family = 0,
+        .push_ms = 200, .press_ms = 80,
+        .home = BUI_HOME_POCKET,
+        .glow_style = BUI_GLOW_PULSE, .glow_palette = BUI_GLOW_MONO,
+    },
 };
 #define THEME_COUNT (int)(sizeof(THEMES) / sizeof(THEMES[0]))
 
@@ -126,7 +156,7 @@ const char *bui_glow_palette_name(int palette)
 
 const char *bui_home_name(int home)
 {
-    static const char *const NAMES[] = { "Classic", "Minimal", "Glow" };
+    static const char *const NAMES[] = { "Classic", "Minimal", "Glow", "Field", "Pocket" };
     return NAMES[home >= 0 && home < BUI_HOME_COUNT ? home : 0];
 }
 int bui_family_count(void) { return FAMILY_COUNT; }

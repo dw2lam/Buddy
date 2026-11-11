@@ -31,6 +31,8 @@ typedef enum {
     BUI_HOME_CLASSIC,   /* status, controls and the progress ring always shown */
     BUI_HOME_MINIMAL,   /* just the avatar; controls come up on a tap */
     BUI_HOME_GLOW,      /* minimal, with a fluid glow round the edge for voice */
+    BUI_HOME_FIELD,     /* a wrist computer's green tube: tabs, phosphor, a status bar */
+    BUI_HOME_POCKET,    /* a 90s pocket pet's LCD: ink dots on paper, care icons */
     BUI_HOME_COUNT
 } bui_home_t;
 /* The voice glow's look and colours (bui_glow_*). */
