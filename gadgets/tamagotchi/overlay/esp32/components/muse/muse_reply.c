@@ -124,7 +124,7 @@ static void on_mic(lv_event_t *e)
     lv_event_code_t c = lv_event_get_code(e);
     if (c == LV_EVENT_PRESSED) {
         s_talking = true;
-        lv_label_set_text(s_text, "Listening...");
+        lv_label_set_text(s_text, "Keep holding to talk...");
         lv_obj_set_style_text_align(s_text, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(s_text, lv_color_hex(bui_accent()), 0);
         place_text();

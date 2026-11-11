@@ -948,7 +948,7 @@ index a042333..7a80925 100644
  bool muse_console_write(const void *buf, size_t n);
  /* A USB host is reading the port. A UART bridge can't tell: false. */
 diff --git a/esp32/components/muse/muse_input.c b/esp32/components/muse/muse_input.c
-index 7c579bb..1897c57 100644
+index 7c579bb..adb34f2 100644
 --- a/esp32/components/muse/muse_input.c
 +++ b/esp32/components/muse/muse_input.c
 @@ -15,15 +15,29 @@
@@ -1012,7 +1012,99 @@ index 7c579bb..1897c57 100644
  #define CHAT_MAX (192 * 1024)  /* a typed message, assembled from "chat+=" lines */
  
  static QueueHandle_t s_queue;
-@@ -440,6 +464,8 @@ static void check_sleep(void)
+@@ -292,6 +316,51 @@ static void aux_key(bool pressed, bool edge)
+  * still held once awake. A display-only board (no audio_init or mic_init)
+  * runs no voice task to take presses off the queue, so there the press only
+  * wakes, selects or confirms pairing. */
++/* Talking needs the button held HOLD_TO_TALK_MS first: a brushed or
++ * mistaken press used to record a second of nothing and send it. Held that
++ * long, the press is posted as before; let go sooner, nothing is. */
++#define HOLD_TO_TALK_MS 2000
++static int64_t s_arm_at;       /* when a held press becomes talking; 0: none */
++static bool s_arm_waking;
++
++static void arm_talk(bool waking)
++{
++    s_arm_at = esp_timer_get_time() + HOLD_TO_TALK_MS * 1000LL;
++    s_arm_waking = waking;
++    muse_state_poke();
++}
++
++/* Let go: the end of the turn, or, still waiting out the hold, nothing. */
++static void release_talk(void)
++{
++    if (s_arm_at) {
++        /* A tap (the face's mic opens the keyboard for one) says nothing. */
++        if (s_arm_at - esp_timer_get_time() < (HOLD_TO_TALK_MS - 350) * 1000LL) {
++            muse_state_set_hint("HOLD FOR 2 SECONDS TO TALK");
++        } else {
++            muse_state_set_hint("");
++        }
++        s_arm_at = 0;
++        return;
++    }
++    post(MUSE_PTT_UP, false);
++}
++
++/* Each poll: a press held long enough starts the turn. */
++static void arm_check(void)
++{
++    /* Past a tap: say what's coming. */
++    static int64_t hinted;
++    if (s_arm_at && hinted != s_arm_at && s_arm_at - esp_timer_get_time() < (HOLD_TO_TALK_MS - 350) * 1000LL) {
++        hinted = s_arm_at;
++        muse_state_set_hint("KEEP HOLDING TO TALK");
++    }
++    if (s_arm_at && esp_timer_get_time() >= s_arm_at) {
++        s_arm_at = 0;
++        post(MUSE_PTT_DOWN, s_arm_waking);
++    }
++}
++
+ static void talk_button(unsigned ev)
+ {
+     bool talk_down = s_talk_down;
+@@ -301,9 +370,7 @@ static void talk_button(unsigned ev)
+      * can land just before the next press; keep them ordered. */
+     bool released = ev & MUSE_BTN_TALK_RELEASE;
+     if ((talk_down || swallow) && released) {
+-        if (talk_down) {
+-            post(MUSE_PTT_UP, false);
+-        }
++        if (talk_down) release_talk();
+         talk_down = swallow = false;
+         released = false;
+     }
+@@ -315,7 +382,7 @@ static void talk_button(unsigned ev)
+         } else if (muse_state_asleep()) {
+             set_asleep(false, muse_board->talk_button);
+             if (voice) {
+-                post(MUSE_PTT_DOWN, true);
++                arm_talk(true);
+                 talk_down = true;
+             } else {
+                 swallow = true;
+@@ -325,7 +392,7 @@ static void talk_button(unsigned ev)
+             if (!muse_board->keyboard) muse_menu_key(MUSE_MENU_SELECT);
+             swallow = true;
+         } else if (voice) {
+-            post(MUSE_PTT_DOWN, false);
++            arm_talk(false);
+             talk_down = true;
+         } else {
+             muse_state_poke();
+@@ -333,9 +400,7 @@ static void talk_button(unsigned ev)
+         }
+     }
+     if ((talk_down || swallow) && released) {
+-        if (talk_down) {
+-            post(MUSE_PTT_UP, false);
+-        }
++        if (talk_down) release_talk();
+         talk_down = swallow = false;
+     }
+     s_talk_down = talk_down;
+@@ -440,6 +505,8 @@ static void check_sleep(void)
          return;
      }
      if (muse_voice_in_call()) return;
@@ -1021,7 +1113,7 @@ index 7c579bb..1897c57 100644
      int after = muse_settings_sleep_s();
      float mode_t;
      if (after && !muse_state_asleep() && muse_state_mode(&mode_t) == MUSE_MODE_IDLE
-@@ -448,6 +474,31 @@ static void check_sleep(void)
+@@ -448,6 +515,31 @@ static void check_sleep(void)
      }
  }
  
@@ -1053,7 +1145,15 @@ index 7c579bb..1897c57 100644
  static void set_cpu_low(bool low)
  {
  #if CONFIG_PM_ENABLE
-@@ -710,6 +761,7 @@ static void input_task(void *arg)
+@@ -678,6 +770,7 @@ static void input_task(void *arg)
+ #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+         watcher_buttons(ev);
+ #endif
++        arm_check();
+         keyboard_buttons(ev);
+         dedicated_buttons(ev);
+         /* A latched key (the 1.75's PMU) can report press and release in the
+@@ -710,6 +803,7 @@ static void input_task(void *arg)
          }
  
          TickType_t now = xTaskGetTickCount();
@@ -1061,7 +1161,7 @@ index 7c579bb..1897c57 100644
          if (now - checked >= pdMS_TO_TICKS(SLEEP_CHECK_MS)) {
              checked = now;
              check_sleep();
-@@ -843,6 +895,17 @@ static void set_face(const char *name)
+@@ -843,6 +937,17 @@ static void set_face(const char *name)
   * Console-only commands; false for setup commands. Their buffers are taken
   * per command: without PSRAM, static ones would hold internal RAM for good.
   */
@@ -1079,7 +1179,7 @@ index 7c579bb..1897c57 100644
  static bool console_command(char *line, bool whole)
  {
      if (whole && s_console_hook && s_console_hook(line)) {
-@@ -880,6 +943,501 @@ static bool console_command(char *line, bool whole)
+@@ -880,6 +985,501 @@ static bool console_command(char *line, bool whole)
          return true;
      }
  #endif
@@ -1581,7 +1681,7 @@ index 7c579bb..1897c57 100644
      if (!strcmp(line, "status")) {
          size_t cap = 1024;   /* long SSID, host and VM names escaped: past 512 */
          char *json = heap_caps_malloc(cap, MUSE_BIG_CAPS);
-@@ -922,6 +1480,14 @@ static bool console_command(char *line, bool whole)
+@@ -922,6 +1522,14 @@ static bool console_command(char *line, bool whole)
          muse_ui_bench_demo(!strcmp(line, "ui.demo=1"));
          return true;
      }
