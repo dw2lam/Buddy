@@ -340,6 +340,14 @@ static void nag(int64_t t)
 static void handling(int64_t t, bool idle)
 {
     if (!buddy_imu_ready()) return;
+    if (!muse_settings_avatar_tilt()) {
+        /* Motion off (the default): no reactions to being turned over, shaken
+         * or picked up; the counts are kept so turning it on starts fresh. */
+        s_shakes_seen = buddy_imu_shakes();
+        s_moves_seen = buddy_imu_moves();
+        s_flipped_since = 0;
+        return;
+    }
     float a[3];
     buddy_imu_accel(a);
     bool flipped = a[0] > 0.65f || a[2] > 0.65f;

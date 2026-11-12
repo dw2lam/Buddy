@@ -401,6 +401,17 @@ void muse_lcd_bands_frame(int x1, int y1, int x2, int y2, int rows, muse_lcd_fil
     s_frame_start = 0;
 }
 
+void muse_lcd_bands_send_below_ui(bool below) { (void)below; }
+void muse_lcd_bands_set_bus_max(size_t bytes) { (void)bytes; }
+size_t muse_lcd_bands_big_pieces(bool on) { (void)on; return 0; }
+
+/* The board's frame stats (scan holds, write times): none here. */
+void muse_lcd_bands_take_stats(int64_t *hold_us, int64_t *write_us, int64_t *fill_us, int *frames)
+{
+    *hold_us = *write_us = *fill_us = 0;
+    *frames = 0;
+}
+
 void muse_lcd_bands_frames(int n, const int (*rect)[4], int rows, muse_lcd_fill_fn fill, void *const *args)
 {
     for (int i = 0; i < n; i++) muse_lcd_bands_frame(rect[i][0], rect[i][1], rect[i][2], rect[i][3], rows, fill, args[i]);

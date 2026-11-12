@@ -16,6 +16,7 @@
  */
 #include "muse_scroll.h"
 
+#include <math.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -27,6 +28,12 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "muse_board.h"
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175
+#include "boards/muse_lcd_bands.h"
+#define ROUND_BANDS 1   /* send only the circle: the round panel's corners are never seen */
+#else
+#define ROUND_BANDS 0
+#endif
 #include "src/core/lv_refr_private.h"
 #include "src/display/lv_display_private.h"
 #include "src/draw/lv_draw_private.h"
@@ -63,11 +70,27 @@ static TaskHandle_t s_pump_task;
 static SemaphoreHandle_t s_pump_go, s_pump_idle;
 static volatile bool s_pump;
 static volatile int32_t s_want_x, s_want_y;
+/* The scroll as the UI task saw it, the last two times it moved, timed: the
+ * frame task shows it as it was a little while ago, between the two, so each
+ * frame moves by the time that's passed, not by however many 8 ms steps of
+ * LVGL's landed since the last frame (two, sometimes three: a judder). */
+#define LAG_US 20000   /* a little over the time between LVGL's scroll steps mid-swipe (~14 ms): always between two */
+static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+static int32_t s_px[2], s_py[2];
+static int64_t s_pt[2];
+/* The bands a frame goes in: each only as wide as the circle across it. */
+#define BANDS_MAX 12
+static int s_band[BANDS_MAX][4], s_nbands;
+static int s_band_x0[BANDS_MAX], s_band_y0[BANDS_MAX];
+static void *s_band_arg[BANDS_MAX];
 static int32_t s_tx[TILES_MAX], s_ty[TILES_MAX];   /* the pages' places, taken as the swipe starts */
 
 static void send_frame(void);
 static void finish(void);
 static int32_t s_last_x = -1, s_last_y = -1;
+static int64_t s_ui_last, s_ui_gap;   /* the UI task's turns while a swipe lasts: the longest wait between */
+static int s_ui_calls, s_ui_moves;
+static size_t s_piece;   /* bytes a piece, this swipe */
 static int64_t s_moved_at;
 
 static void on_frame(lv_timer_t *t)
@@ -76,11 +99,23 @@ static void on_frame(lv_timer_t *t)
     /* A swipe that never says it ended (a press lost, a gesture cut short) must
      * never leave LVGL's drawing off: still for 400 ms, or 2 s in all, it's over. */
     int64_t now = esp_timer_get_time();
+    if (s_ui_last && now - s_ui_last > s_ui_gap) s_ui_gap = now - s_ui_last;
+    s_ui_last = now;
+    s_ui_calls++;
     int32_t x = lv_obj_get_scroll_x(s_tv), y = lv_obj_get_scroll_y(s_tv);
     if (x != s_last_x || y != s_last_y) {
         s_last_x = x;
         s_last_y = y;
         s_moved_at = now;
+        s_ui_moves++;
+        portENTER_CRITICAL(&s_mux);
+        s_px[0] = s_px[1];
+        s_py[0] = s_py[1];
+        s_pt[0] = s_pt[1];
+        s_px[1] = x;
+        s_py[1] = y;
+        s_pt[1] = now;
+        portEXIT_CRITICAL(&s_mux);
     }
     if (now - s_moved_at > 400000 || now - s_t0 > 2000000) {
         ESP_LOGW(TAG, "swipe didn't end: drawing back on");
@@ -158,16 +193,18 @@ static const uint16_t *page_px(int32_t x, int32_t y, int *ox)
     return NULL;
 }
 
+/* A piece of the frame: rows of band b (arg: its index), from the pictures. */
 static void fill(uint8_t *dst, int stride, int row, int rows, void *arg)
 {
-    (void)arg;
+    int b = (int)(intptr_t)arg;
+    int x0 = s_band_x0[b], w = s_band[b][2] - s_band[b][0];
     for (int i = 0; i < rows; i++) {
         uint16_t *out = (uint16_t *)(dst + i * stride);
-        int32_t cy = s_sy + row + i;
-        for (int x = 0; x < s_w;) {
+        int32_t cy = s_sy + s_band_y0[b] + row + i;
+        for (int x = 0; x < w;) {
             int ox = 0;
-            const uint16_t *src = page_px(s_sx + x, cy, &ox);
-            int n = s_w - ox < s_w - x ? s_w - ox : s_w - x;   /* to the page's edge or the screen's */
+            const uint16_t *src = page_px(s_sx + x0 + x, cy, &ox);
+            int n = s_w - ox < w - x ? s_w - ox : w - x;   /* to the page's edge or the band's */
             if (src) memcpy(out + x, src + ox, (size_t)n * 2);
             else memset(out + x, 0, (size_t)n * 2);
             x += n;
@@ -175,13 +212,69 @@ static void fill(uint8_t *dst, int stride, int row, int rows, void *arg)
     }
 }
 
+/* Bands for the panel: thin near the top and bottom where the circle narrows
+ * fast, one tall one across the middle (a window costs ~90 us to set, so few;
+ * worked out for the 466 px panel: ~14.0 ms a frame against 15.6 whole). */
+static void make_bands(void)
+{
+    static const int CUT[] = { 0, 20, 46, 80, 120, 346, 386, 420, 446, 466 };
+    int n = (int)(sizeof(CUT) / sizeof(CUT[0])) - 1;
+    s_nbands = 0;
+    if (!ROUND_BANDS || s_w != 466 || s_h != 466) {
+        s_band[0][0] = 0; s_band[0][1] = 0; s_band[0][2] = s_w; s_band[0][3] = s_h;
+        s_band_x0[0] = s_band_y0[0] = 0;
+        s_band_arg[0] = (void *)(intptr_t)0;
+        s_nbands = 1;
+        return;
+    }
+    float c = (s_w - 1) / 2.0f, r = s_w / 2.0f;
+    for (int i = 0; i < n && i < BANDS_MAX; i++) {
+        int y0 = CUT[i], y1 = CUT[i + 1];
+        float dy = (y0 <= c && c < y1) ? 0 : fminf(fabsf(y0 - c), fabsf(y1 - 1 - c));
+        float half = sqrtf(fmaxf(0, r * r - dy * dy)) + 1;
+        int x0 = (int)floorf(c - half) & ~1, x1 = ((int)ceilf(c + half) + 1) & ~1;
+        if (x0 < 0) x0 = 0;
+        if (x1 > s_w) x1 = s_w;
+        s_band[i][0] = x0; s_band[i][1] = y0; s_band[i][2] = x1; s_band[i][3] = y1;
+        s_band_x0[i] = x0;
+        s_band_y0[i] = y0;
+        s_band_arg[i] = (void *)(intptr_t)i;
+        s_nbands++;
+    }
+}
+
+/* Where the scroll was LAG_US ago, between the last two places it moved to. */
+static void scroll_at(int64_t now, int32_t *x, int32_t *y)
+{
+    portENTER_CRITICAL(&s_mux);
+    int32_t x0 = s_px[0], y0 = s_py[0], x1 = s_px[1], y1 = s_py[1];
+    int64_t t0 = s_pt[0], t1 = s_pt[1];
+    portEXIT_CRITICAL(&s_mux);
+    int64_t t = now - LAG_US;
+    if (!t0 || t1 <= t0 || t >= t1 || !s_pump) {
+        *x = s_want_x;   /* still, or at its last place: exactly there */
+        *y = s_want_y;
+        return;
+    }
+    if (t < t0) t = t0;
+    float f = (float)(t - t0) / (float)(t1 - t0);
+    *x = x0 + (int32_t)lroundf((x1 - x0) * f);
+    *y = y0 + (int32_t)lroundf((y1 - y0) * f);
+}
+
 static void send_frame(void)
 {
-    s_sx = s_want_x;
-    s_sy = s_want_y;
     int64_t t = esp_timer_get_time();
+    int32_t x, y;
+    scroll_at(t, &x, &y);
+    s_sx = x;
+    s_sy = y;
     if (s_frames) s_gap_us += t - s_last_end;
-    muse_board->draw_frame(0, 0, s_w, s_h, 8, fill, NULL);
+#if ROUND_BANDS
+    if (s_nbands > 1) muse_lcd_bands_frames(s_nbands, (const int (*)[4])s_band, 8, fill, s_band_arg);
+    else
+#endif
+    muse_board->draw_frame(0, 0, s_w, s_h, 8, fill, (void *)(intptr_t)0);
     s_last_end = esp_timer_get_time();
     s_send_us += s_last_end - t;
     s_frames++;
@@ -194,12 +287,14 @@ static void pump(void *arg)
         xSemaphoreTake(s_pump_go, portMAX_DELAY);
         int32_t sent_x = INT32_MIN, sent_y = INT32_MIN;
         while (s_pump) {
-            if (s_want_x == sent_x && s_want_y == sent_y) {
-                vTaskDelay(pdMS_TO_TICKS(2));   /* nothing new to show */
+            int32_t x, y;
+            scroll_at(esp_timer_get_time(), &x, &y);
+            if (x == sent_x && y == sent_y) {
+                vTaskDelay(1);   /* nothing new to show */
                 continue;
             }
-            sent_x = s_want_x;
-            sent_y = s_want_y;
+            sent_x = x;
+            sent_y = y;
             send_frame();
         }
         xSemaphoreGive(s_pump_idle);
@@ -238,9 +333,24 @@ static void on_scroll(lv_event_t *e)
         }
         s_want_x = lv_obj_get_scroll_x(s_tv);
         s_want_y = lv_obj_get_scroll_y(s_tv);
+        portENTER_CRITICAL(&s_mux);
+        s_px[0] = s_px[1] = s_want_x;
+        s_py[0] = s_py[1] = s_want_y;
+        s_pt[0] = 0;
+        s_pt[1] = esp_timer_get_time();
+        portEXIT_CRITICAL(&s_mux);
         if (!s_timer) s_timer = lv_timer_create(on_frame, 1, NULL);
         else lv_timer_resume(s_timer);
-        lv_display_enable_invalidation(lv_obj_get_display(s_tv), false);
+        lv_display_t *disp = lv_obj_get_display(s_tv);
+        lv_display_enable_invalidation(disp, false);
+        /* And nothing already waiting: Muse's last animation step would be
+         * drawn (~14 ms) and then wait for the panel behind the swipe's frames
+         * (~85 ms with the UI held, the swipe's start stalled), at the old
+         * place too. */
+        disp->inv_p = 0;
+#if ROUND_BANDS
+        s_piece = muse_lcd_bands_big_pieces(true);
+#endif
         s_pump = true;
         xSemaphoreGive(s_pump_go);
     } else if (c == LV_EVENT_SCROLL_END) {
@@ -260,10 +370,24 @@ static void finish(void)
         vTaskDelay(pdMS_TO_TICKS(1));
         s_pump = false;
         xSemaphoreTake(s_pump_idle, portMAX_DELAY);
+#if ROUND_BANDS
+        muse_lcd_bands_big_pieces(false);   /* LVGL's own pieces back before it draws */
+#endif
         int64_t us = esp_timer_get_time() - s_t0;
         ESP_LOGI(TAG, "swipe: %d frames in %d ms (%.0f fps); a frame sent in %d us, %d us between", s_frames,
                  (int)(us / 1000), s_frames * 1e6 / (double)(us ? us : 1), s_frames ? (int)(s_send_us / s_frames) : 0,
                  s_frames > 1 ? (int)(s_gap_us / (s_frames - 1)) : 0);
+#if ROUND_BANDS
+        {
+            int64_t hold, wr, fl;
+            int nf;
+            muse_lcd_bands_take_stats(&hold, &wr, &fl, &nf);
+            if (nf) ESP_LOGD(TAG, "  per frame: held for the scan %d us, written in %d us (filling %d us), pieces of %d KB; UI turns %d, longest %d us apart, moved %d times",
+                             (int)(hold / nf), (int)(wr / nf), (int)(fl / nf), (int)(s_piece / 1024), s_ui_calls, (int)s_ui_gap, s_ui_moves);
+        }
+#endif
+        s_ui_last = s_ui_gap = 0;
+        s_ui_calls = s_ui_moves = 0;
         lv_display_t *d = lv_obj_get_display(s_tv);
         lv_display_enable_invalidation(d, true);
         lv_obj_invalidate(lv_screen_active());   /* LVGL's again, live */
@@ -303,6 +427,7 @@ void muse_scroll_attach(lv_obj_t *tv, lv_obj_t *const *tiles, int n)
     s_tv = tv;
     s_w = lv_obj_get_width(lv_screen_active());
     s_h = lv_obj_get_height(lv_screen_active());
+    make_bands();
     s_n = 0;
     for (int i = 0; i < n && s_n < TILES_MAX; i++) {
         if (tiles[i]) s_pic[s_n++] = (pic_t){ .tile = tiles[i] };
