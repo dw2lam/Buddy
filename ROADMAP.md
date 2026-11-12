@@ -27,6 +27,7 @@ Tested by driving the real UI with simulated touch and GPS, on the board:
 - Always on (Settings > Sleep): asleep, the face stays up, dim, with the avatar dozing; Wake on motion: picking it up wakes the screen (QMI8658 move detection)
 - Subtle home controls: thin mute, mic and power glyphs with no plates
 - New York legible: cut at each size's own optical size (the variable font's default is its hairline display cut)
+- Server outages: the link's reconnect wait no longer starts over on each credential refresh, and after two minutes of failures it rises to 60 s (was a TLS handshake every 2-8 s while the VM answered 502)
 
 ## Needs real hardware to confirm
 

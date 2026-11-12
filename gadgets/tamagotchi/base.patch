@@ -6275,10 +6275,22 @@ index a39b4d1..831bf9d 100644
  void muse_glue_link_ready(void);
  // The LED backend for Muse builds: Link's status, shown on the display.
 diff --git a/esp32/main/noise_control.cpp b/esp32/main/noise_control.cpp
-index 47f0972..f1a38c5 100644
+index 47f0972..2441669 100644
 --- a/esp32/main/noise_control.cpp
 +++ b/esp32/main/noise_control.cpp
-@@ -1405,6 +1405,25 @@ static char *build_register_json(void) {
+@@ -84,6 +84,11 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
+ #define RECONNECT_MIN_MS          1000
+ #define RECONNECT_MAX_MS          15000
+ #define RECONNECT_AUTH_FAILED_MS  60000
++// Failing this long with no stable session in between is an outage, not a
++// blip (the VM down, the edge answering 502). The cap rises so the board
++// isn't making a TLS handshake every 15 s, for as long as it lasts, on battery.
++#define RECONNECT_OUTAGE_AFTER_MS 120000
++#define RECONNECT_OUTAGE_MAX_MS   60000
+ #define RECONNECT_DELAY_STEP_MS   250
+ #define KEEPALIVE_INTERVAL_MS     60000
+ #define POWER_SAVE_QUIET_MS       1000    // noise_ctrl_set_power_save(): quiet this long,
+@@ -1405,6 +1410,25 @@ static char *build_register_json(void) {
      add_register_metadata_string(&metadata, params, "network_ssid", wifi_ssid);
  
      cJSON *commands = cJSON_CreateObject();
@@ -6304,6 +6316,81 @@ index 47f0972..f1a38c5 100644
      add_command(commands, "device.health",
                  "Report basic Link health, including battery level (percent), "
                  "voltage, and whether it is charging or on USB power; each is "
+@@ -1923,10 +1947,12 @@ enum session_result_t {
+     SESSION_AUTH_FAILED,
+ };
+ 
++// failing_ms adds up the waits since the last stable session.
+ static bool update_reconnect_policy(session_result_t result,
+                                     uint64_t up_ms,
+                                     uint32_t *backoff_ms,
+-                                    uint8_t *short_failures) {
++                                    uint8_t *short_failures,
++                                    uint32_t *failing_ms) {
+     if (result == SESSION_AUTH_FAILED) {
+         *short_failures = 0;
+         *backoff_ms = RECONNECT_AUTH_FAILED_MS;
+@@ -1935,11 +1961,16 @@ static bool update_reconnect_policy(session_result_t result,
+     if (up_ms > STABLE_SESSION_MS) {
+         *short_failures = 0;
+         *backoff_ms = RECONNECT_MIN_MS;
++        *failing_ms = 0;
+         return false;
+     }
+     if (*short_failures < UINT8_MAX) (*short_failures)++;
++    uint32_t cap = *failing_ms >= RECONNECT_OUTAGE_AFTER_MS ? RECONNECT_OUTAGE_MAX_MS
++                                                            : RECONNECT_MAX_MS;
+     *backoff_ms *= 2;
+-    if (*backoff_ms > RECONNECT_MAX_MS) *backoff_ms = RECONNECT_MAX_MS;
++    if (*backoff_ms > cap) *backoff_ms = cap;
++    *failing_ms = *failing_ms > UINT32_MAX - *backoff_ms ? UINT32_MAX
++                                                         : *failing_ms + *backoff_ms;
+     if (*short_failures >= VM_REFRESH_FAILURES) {
+         *short_failures = 0;
+         return true;
+@@ -2520,11 +2551,18 @@ cleanup:
+     return result;
+ }
+ 
++// The reconnect pacing outlives the task. A credential refresh restarts it
++// (noise_ctrl_connect), and starting the backoff over each time kept a board
++// whose VM was down at a handshake every 2-8 s, indefinitely. A new VM starts
++// it over (noise_ctrl_connect); only the task touches it otherwise.
++static uint32_t s_reconnect_backoff_ms = RECONNECT_MIN_MS;
++static uint8_t s_reconnect_failures;
++static uint32_t s_reconnect_failing_ms;
++
+ static void noise_ctrl_task(void *arg) {
+     (void)arg;
+     stack_monitor_t stack = STACK_MONITOR_INIT;
+-    uint32_t backoff = RECONNECT_MIN_MS;
+-    uint8_t short_failures = 0;
++    uint32_t &backoff = s_reconnect_backoff_ms;
+     while (s_running) {
+         if (s_vm_id[0] == '\0') {
+             vTaskDelay(pdMS_TO_TICKS(500));
+@@ -2533,7 +2571,8 @@ static void noise_ctrl_task(void *arg) {
+         uint64_t t0 = esp_timer_get_time();
+         session_result_t result = run_session(&stack);
+         uint64_t up_ms = (esp_timer_get_time() - t0) / 1000;
+-        if (update_reconnect_policy(result, up_ms, &backoff, &short_failures)) {
++        if (update_reconnect_policy(result, up_ms, &backoff, &s_reconnect_failures,
++                                    &s_reconnect_failing_ms)) {
+             notify_status("ws_refresh_needed");
+         }
+         if (result == SESSION_AUTH_FAILED) {
+@@ -2595,6 +2634,11 @@ extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
+         }
+     }
+ 
++    if (strcmp(s_vm_id, vm_id) != 0) {
++        s_reconnect_backoff_ms = RECONNECT_MIN_MS;
++        s_reconnect_failures = 0;
++        s_reconnect_failing_ms = 0;
++    }
+     strncpy(s_vm_id, vm_id, sizeof(s_vm_id) - 1);
+     s_vm_id[sizeof(s_vm_id) - 1] = '\0';
+     store_wifi_ssid(network_ssid);
 diff --git a/esp32/main/wifi_mgr.c b/esp32/main/wifi_mgr.c
 index 4c7474a..f643927 100644
 --- a/esp32/main/wifi_mgr.c
@@ -6541,3 +6628,89 @@ index adc0891..d3101a5 100644
 +a fixed set-aside), no AirPlay, no light sleep (pausing the display is
 +modelled, power draw isn't), no video. Fragmentation is modelled only as the
 +largest internal block. The panel's colours are RGB565 shown on a Mac display.
+diff --git a/esp32/tests/link_noise_transport_harness.cpp b/esp32/tests/link_noise_transport_harness.cpp
+index e42788f..aebfc05 100644
+--- a/esp32/tests/link_noise_transport_harness.cpp
++++ b/esp32/tests/link_noise_transport_harness.cpp
+@@ -99,18 +99,19 @@ static void test_upgrade_status_classification(void) {
+ static void test_reconnect_policy_requests_vm_refresh_after_short_failures(void) {
+     uint32_t backoff = 1000;
+     uint8_t failures = 0;
++    uint32_t failing = 0;
+ 
+-    CHECK(update_reconnect_policy(SESSION_FAILED, 100, &backoff, &failures) == 0,
++    CHECK(update_reconnect_policy(SESSION_FAILED, 100, &backoff, &failures, &failing) == 0,
+           "first short failure should not request refresh");
+     CHECK(backoff == 2000, "first backoff=%u", (unsigned)backoff);
+     CHECK(failures == 1, "first failures=%u", failures);
+ 
+-    CHECK(update_reconnect_policy(SESSION_FAILED, 200, &backoff, &failures) == 0,
++    CHECK(update_reconnect_policy(SESSION_FAILED, 200, &backoff, &failures, &failing) == 0,
+           "second short failure should not request refresh");
+     CHECK(backoff == 4000, "second backoff=%u", (unsigned)backoff);
+     CHECK(failures == 2, "second failures=%u", failures);
+ 
+-    CHECK(update_reconnect_policy(SESSION_FAILED, 300, &backoff, &failures) == 1,
++    CHECK(update_reconnect_policy(SESSION_FAILED, 300, &backoff, &failures, &failing) == 1,
+           "third short failure should request VM refresh");
+     CHECK(backoff == 8000, "third backoff=%u", (unsigned)backoff);
+     CHECK(failures == 0, "refresh should reset short failure counter");
+@@ -119,18 +120,48 @@ static void test_reconnect_policy_requests_vm_refresh_after_short_failures(void)
+ static void test_reconnect_policy_resets_after_stable_session(void) {
+     uint32_t backoff = 8000;
+     uint8_t failures = 2;
++    uint32_t failing = 150000;
+ 
+-    CHECK(update_reconnect_policy(SESSION_FAILED, 31000, &backoff, &failures) == 0,
++    CHECK(update_reconnect_policy(SESSION_FAILED, 31000, &backoff, &failures, &failing) == 0,
+           "stable session should not request refresh");
+     CHECK(backoff == 1000, "stable session should reset backoff");
+     CHECK(failures == 0, "stable session should reset failures");
++    CHECK(failing == 0, "stable session should end the outage");
++}
++
++static void test_reconnect_policy_slows_down_in_a_long_outage(void) {
++    uint32_t backoff = 1000;
++    uint8_t failures = 0;
++    uint32_t failing = 0;
++    uint32_t waited = 0;
++    int tries = 0;
++
++    // A server that never comes back: the waits grow 2, 4, 8, then hold at
++    // 15 s for the first two minutes, then reach the outage cap.
++    while (waited < 600000 && tries < 100) {
++        update_reconnect_policy(SESSION_FAILED, 100, &backoff, &failures, &failing);
++        if (waited < RECONNECT_OUTAGE_AFTER_MS) {
++            CHECK(backoff <= RECONNECT_MAX_MS, "early backoff=%u at %u", (unsigned)backoff,
++                  (unsigned)waited);
++        }
++        waited += backoff;
++        tries++;
++    }
++    CHECK(backoff == RECONNECT_OUTAGE_MAX_MS, "outage backoff=%u", (unsigned)backoff);
++    CHECK(tries < 25, "ten minutes of outage took %d tries", tries);
++
++    CHECK(update_reconnect_policy(SESSION_FAILED, 31000, &backoff, &failures, &failing) == 0,
++          "a stable session ends it");
++    CHECK(backoff == RECONNECT_MIN_MS && failing == 0, "after recovery backoff=%u failing=%u",
++          (unsigned)backoff, (unsigned)failing);
+ }
+ 
+ static void test_reconnect_policy_auth_failure_uses_long_backoff(void) {
+     uint32_t backoff = 4000;
+     uint8_t failures = 2;
++    uint32_t failing = 0;
+ 
+-    CHECK(update_reconnect_policy(SESSION_AUTH_FAILED, 10, &backoff, &failures) == 0,
++    CHECK(update_reconnect_policy(SESSION_AUTH_FAILED, 10, &backoff, &failures, &failing) == 0,
+           "auth failure already has explicit auth status");
+     CHECK(backoff == 60000, "auth failure backoff=%u", (unsigned)backoff);
+     CHECK(failures == 0, "auth failure should reset generic failures");
+@@ -139,6 +170,7 @@ static void test_reconnect_policy_auth_failure_uses_long_backoff(void) {
+ int main(void) {
+     test_reconnect_policy_requests_vm_refresh_after_short_failures();
+     test_reconnect_policy_resets_after_stable_session();
++    test_reconnect_policy_slows_down_in_a_long_outage();
+     test_reconnect_policy_auth_failure_uses_long_backoff();
+     test_upgrade_status_classification();
+     CHECK(classification_failures == 0, "%u HTTP auth classification cases failed",
