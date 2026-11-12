@@ -350,6 +350,13 @@ def bubbles():
     ring(d, 34, 35, 5, 2.8)
     return im
 
+def cross():
+    im, d = canvas()
+    # a medical cross, the arms rounded
+    rrect(d, 17, 6, 31, 42, 3.5)
+    rrect(d, 6, 17, 42, 31, 3.5)
+    return im
+
 def pill():
     im, d = canvas()
     # a capsule on the slant, one half solid
@@ -386,7 +393,7 @@ def ball():
 SMALL = [('speaker', speaker), ('speaker_off', speaker_off), ('mic_line', mic_line), ('power', power),
          ('wifi', wifi), ('moon', moon), ('airplay', airplay), ('aod', aod), ('torch', torch), ('sun', sun),
          ('clock', clock), ('calendar', calendar), ('cloud', cloud), ('keyboard', keyboard),
-         ('car', car), ('walk', walk), ('bike', bike), ('search', search), ('food', food), ('ball', ball), ('drop', drop), ('bubbles', bubbles), ('pill', pill), ('heart', heart)]
+         ('car', car), ('walk', walk), ('bike', bike), ('search', search), ('food', food), ('ball', ball), ('drop', drop), ('bubbles', bubbles), ('pill', pill), ('heart', heart), ('cross', cross)]
 SMALL_PX = 28
 
 GLYPHS = [('mic', mic), ('notes', notes), ('music', music), ('map', maps), ('chat', chat),

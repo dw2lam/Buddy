@@ -27,7 +27,10 @@ void muse_pet_bench_skip(int minutes);
 void muse_pet_bench_poop(int n);
 void muse_pet_bench_sick(bool sick);
 
-/* The Care page (right of the face). */
+/* Care, over the face (muse_care.c): swipe left on Muse for it. */
 #include "lvgl.h"
-void muse_care_build(lv_obj_t *tile);
+void muse_care_build(lv_obj_t *face);
 void muse_care_tick(void);
+void muse_care_open(void);
+void muse_care_close(void);
+bool muse_care_is_open(void);
