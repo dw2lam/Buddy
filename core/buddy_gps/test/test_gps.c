@@ -127,6 +127,19 @@ int main(void)
     buddy_track_back(&t, lat0, lon0, &st);
     assert(st.arrived);
 
+    {
+        /* The fraction of a second, and each RMC counted (GGA isn't). */
+        buddy_nmea_t q;
+        buddy_gps_fix_t g;
+        memset(&g, 0, sizeof(g));
+        buddy_nmea_init(&q);
+        assert(feed(&q, "$GPRMC,123519.40,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W*40\r\n", &g) == 1);
+        assert(g.rmc_seq == 1 && g.msec == 400 && g.sec == 19);
+        assert(g.rmc_ms == ((12 * 60 + 35) * 60 + 19) * 1000 + 400);
+        assert(feed(&q, "$GPGGA,123519.40,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*6D\r\n", &g) == 1);
+        assert(g.rmc_seq == 1);
+        assert(feed(&q, "$GPRMC,123519.40,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W*40\r\n", &g) == 1 && g.rmc_seq == 2);
+    }
     puts("buddy_gps: all tests passed");
     return 0;
 }

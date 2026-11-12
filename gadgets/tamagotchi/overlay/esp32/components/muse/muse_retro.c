@@ -784,8 +784,18 @@ static void tick_redline(void)
     }
     set_text(s_rl_time, b);
     lv_obj_align(s_rl_time, LV_ALIGN_TOP_MID, 0, 56);
-    snprintf(b, sizeof(b), "%d KM/H", n.asleep ? 0 : (int)(s_rpm * s_rl_gear * 0.012f));
+    /* Charging, the line under the gear says so (the face's own charge line
+     * would sit on it). */
+    muse_power_t p = muse_state_power();
+    bool chg = p.usb && p.battery_pct >= 0;
+    if (chg) snprintf(b, sizeof(b), "CHG %d%%", p.battery_pct);
+    else snprintf(b, sizeof(b), "%d KM/H", n.asleep ? 0 : (int)(s_rpm * s_rl_gear * 0.012f));
     set_text(s_speed, b);
+    static int8_t chg_shown = -1;
+    if (chg != chg_shown) {
+        chg_shown = chg;
+        lv_obj_set_style_text_color(s_speed, lv_color_hex(chg ? 0x30d158 : RL_CYAN), 0);
+    }
     lv_obj_align(s_speed, LV_ALIGN_TOP_MID, 0, RL_HUD_Y + 50);
     lv_obj_set_width(s_fuel, (int)(96 * n.food / 100));
     lv_obj_set_width(s_nos, (int)(96 * n.fun / 100));

@@ -4,6 +4,8 @@
 
 void muse_charge_build(lv_obj_t *face);
 void muse_charge_tick(void);           /* each frame: cheap unless something changed */
+/* A home with its own place for the charge (the retro looks): the line under the face stays away. */
+void muse_charge_quiet(bool quiet);
 void muse_charge_simulate(int pct);
 #include <stdbool.h>
 bool muse_charge_showing(void);         /* charging: its line takes the weather's place */    /* bench: -1 back to the real battery, else charging at pct */

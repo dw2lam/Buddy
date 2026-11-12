@@ -323,6 +323,20 @@ def stream():
     arc(d, 24, 24, 21, -35, 35, 3.2)
     return im
 
+def gauge():
+    im, d = canvas()
+    arc(d, 24, 27, 17, 135, 405, 3.2)                           # the dial, open at the bottom
+    for ang in (135, 180, 225, 270, 315, 360, 405):             # ticks
+        c, n = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+        line(d, [(24 + 10.5 * c, 27 + 10.5 * n), (24 + 12.8 * c, 27 + 12.8 * n)], 2.2)
+    a = math.radians(-35)                                       # the needle, well up the dial
+    poly(d, [(24 + 15 * math.cos(a), 27 + 15 * math.sin(a)),
+             (24 + 3 * math.cos(a + 1.57), 27 + 3 * math.sin(a + 1.57)),
+             (24 + 3 * math.cos(a - 1.57), 27 + 3 * math.sin(a - 1.57))])
+    circle(d, 24, 27, 4)
+    circle(d, 24, 27, 1.6, OFF)
+    return im
+
 def drop():
     im, d = canvas()
     circle(d, 24, 30, 11)
@@ -377,7 +391,7 @@ SMALL_PX = 28
 
 GLYPHS = [('mic', mic), ('notes', notes), ('music', music), ('map', maps), ('chat', chat),
           ('compass', compass), ('backtrack', backtrack), ('folder', folder), ('palette', palette),
-          ('gear', gear), ('weather', weather), ('stream', stream)]
+          ('gear', gear), ('weather', weather), ('stream', stream), ('gauge', gauge)]
 
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -400,7 +414,7 @@ def main():
     print('wrote', out)
     if len(sys.argv) > 1:
         # preview: each glyph on a coloured squircle, at 2x
-        cols = [0xff453a, 0xff9f0a, 0xff375f, 0x30d158, 0x5e5ce6, 0x0a84ff, 0x40c8e0, 0x636366, 0xbf5af2, 0x636366, 0x0a84ff, 0x1ed760]
+        cols = [0xff453a, 0xff9f0a, 0xff375f, 0x30d158, 0x5e5ce6, 0x0a84ff, 0x40c8e0, 0x636366, 0xbf5af2, 0x636366, 0x0a84ff, 0x1ed760, 0xff2d55]
         D = 76 * 2
         sheet = Image.new('RGB', (len(small) * (D + 16) + 16, D + 32), (0, 0, 0))
         for i, (n, im) in enumerate(small[:len(GLYPHS)]):

@@ -47,7 +47,7 @@ index fbd0e26..ae88a41 100644
  static const uint8_t BAYER4[4][4] = {
      { 0, 8, 2, 10 },
 diff --git a/esp32/components/muse/CMakeLists.txt b/esp32/components/muse/CMakeLists.txt
-index 5c89865..b496243 100644
+index 5c89865..5029222 100644
 --- a/esp32/components/muse/CMakeLists.txt
 +++ b/esp32/components/muse/CMakeLists.txt
 @@ -44,7 +44,7 @@ if(CONFIG_MUSE_ENABLED)
@@ -55,7 +55,7 @@ index 5c89865..b496243 100644
          list(APPEND embed "eink/fonts/montserrat.ttf" "eink/fonts/symbols.ttf" "eink/fonts/unscii.ttf")
      else()
 -        list(APPEND srcs "muse_ui.c" "muse_menu.c" "muse_settings_ui.c" "muse_keypad.c" "muse_lv_mem.c")
-+        list(APPEND srcs "muse_pixel_buddy.c" "muse_media.c" "muse_buttons.c" "muse_drawer.c" "muse_face_edit.c" "muse_airplay.c" "muse_weather.c" "muse_apps.c" "muse_ui.c" "muse_menu.c" "muse_settings_ui.c" "muse_keypad.c" "muse_qwerty.c" "muse_words.c" "muse_swipe.c" "muse_quick.c" "muse_reply.c" "muse_map.c" "muse_nav.c" "muse_say.c" "muse_aod.c" "muse_charge.c" "muse_charge_view.c" "muse_battcal.c" "muse_retro.c" "muse_pet.c" "muse_care.c" "muse_spotify.c" "muse_scroll.c" "muse_boot.c" "muse_sdrecv.c" "muse_locate.c" "muse_clock.c" "muse_lv_mem.c")
++        list(APPEND srcs "muse_pixel_buddy.c" "muse_media.c" "muse_buttons.c" "muse_drawer.c" "muse_face_edit.c" "muse_airplay.c" "muse_weather.c" "muse_apps.c" "muse_ui.c" "muse_menu.c" "muse_settings_ui.c" "muse_keypad.c" "muse_qwerty.c" "muse_words.c" "muse_swipe.c" "muse_quick.c" "muse_reply.c" "muse_map.c" "muse_nav.c" "muse_say.c" "muse_aod.c" "muse_charge.c" "muse_charge_view.c" "muse_battcal.c" "muse_retro.c" "muse_redline.c" "muse_pet.c" "muse_care.c" "muse_spotify.c" "muse_scroll.c" "muse_boot.c" "muse_sdrecv.c" "muse_locate.c" "muse_clock.c" "muse_lv_mem.c")
      endif()
      if(CONFIG_MUSE_HATCH)
          list(APPEND srcs "muse_chat.c" "muse_account_api.c" "muse_chat_session.cpp")
@@ -3670,7 +3670,7 @@ index 79930f4..6e3959e 100644
  
  void muse_state_init(void);
 diff --git a/esp32/components/muse/muse_ui.c b/esp32/components/muse/muse_ui.c
-index 2d617ea..854571c 100644
+index 2d617ea..307910b 100644
 --- a/esp32/components/muse/muse_ui.c
 +++ b/esp32/components/muse/muse_ui.c
 @@ -14,6 +14,28 @@
@@ -4848,7 +4848,7 @@ index 2d617ea..854571c 100644
  void muse_ui_bench_page(bool settings)
  {
      s_bench_page = settings ? 1 : 0;   /* applied in the LVGL task */
-@@ -2088,13 +2682,347 @@ void muse_ui_request_snapshot(void)
+@@ -2088,13 +2682,348 @@ void muse_ui_request_snapshot(void)
      s_snapshot = true;
  }
  
@@ -4967,6 +4967,7 @@ index 2d617ea..854571c 100644
 +{
 +    static uint32_t bg_shown;
 +    int look = muse_retro_tick(home, s_dim, s_edit, now);
++    muse_charge_quiet(look != MUSE_LOOK_NONE);   /* each look has its own place for the charge */
 +    uint32_t bg = muse_retro_bg(look);   /* the sky changes at dusk and dawn */
 +    if (look == muse_pixel_look() && bg == bg_shown) return;
 +    bg_shown = bg;
@@ -5198,7 +5199,7 @@ index 2d617ea..854571c 100644
      }
  #endif
      update_control_hints(muse_state_mode(NULL));
-@@ -2116,9 +3044,25 @@ static void frame_tick(lv_timer_t *timer)
+@@ -2116,9 +3045,25 @@ static void frame_tick(lv_timer_t *timer)
          }
          s_last_mode = mode;
      }
@@ -5224,7 +5225,7 @@ index 2d617ea..854571c 100644
  #if CONFIG_MUSE_VIDEO
      if (muse_video_tick()) {
          muse_menu_close();
-@@ -2133,11 +3077,14 @@ static void frame_tick(lv_timer_t *timer)
+@@ -2133,11 +3078,14 @@ static void frame_tick(lv_timer_t *timer)
      if (s_image_dsc.data) {
          return;   /* the image covers the face */
      }
@@ -5242,7 +5243,7 @@ index 2d617ea..854571c 100644
  
      /* Fast attack, slow release keeps the mouth and meter lively but readable. */
      float level = muse_state_level();
-@@ -2156,11 +3103,14 @@ static void frame_tick(lv_timer_t *timer)
+@@ -2156,11 +3104,14 @@ static void frame_tick(lv_timer_t *timer)
      };
      if (!muse_board->epaper || mode != s_last_epaper_pose) {
          muse_pixel_render(&pose);
@@ -5257,7 +5258,7 @@ index 2d617ea..854571c 100644
  }
  
  esp_err_t muse_ui_start(void)
-@@ -2207,11 +3157,29 @@ esp_err_t muse_ui_start(void)
+@@ -2207,11 +3158,29 @@ esp_err_t muse_ui_start(void)
      build_screen();
      if (s_settings) {
          muse_settings_ui_build(s_settings);
@@ -5287,7 +5288,7 @@ index 2d617ea..854571c 100644
      s_ready = true;
      muse_board->display_unlock();
  
-@@ -2219,6 +3187,18 @@ esp_err_t muse_ui_start(void)
+@@ -2219,6 +3188,18 @@ esp_err_t muse_ui_start(void)
      return ESP_OK;
  }
  
@@ -5306,7 +5307,7 @@ index 2d617ea..854571c 100644
  void muse_ui_show_face(void)
  {
      if (!s_tv) {
-@@ -2229,6 +3209,69 @@ void muse_ui_show_face(void)
+@@ -2229,6 +3210,69 @@ void muse_ui_show_face(void)
      lv_tileview_set_tile(s_tv, s_face, muse_board->epaper ? LV_ANIM_OFF : LV_ANIM_ON);
  }
  
@@ -5376,7 +5377,7 @@ index 2d617ea..854571c 100644
  void muse_ui_set_swipe_enabled(bool enabled)
  {
      if (!s_tv) {
-@@ -2240,6 +3283,11 @@ void muse_ui_set_swipe_enabled(bool enabled)
+@@ -2240,6 +3284,11 @@ void muse_ui_set_swipe_enabled(bool enabled)
      s_next_settings_tick = 0;
  }
  

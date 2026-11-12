@@ -27,6 +27,7 @@
 #define RING_W 8
 
 static lv_obj_t *s_arc, *s_info;
+static bool s_quiet;
 static bool s_was, s_dim_shown;
 static int s_sim = -1, s_shown_pct = -1, s_shown_mw = -100;
 
@@ -112,9 +113,24 @@ static void charge_view(muse_power_t p, bool charging, int pct)
     }
 }
 
+void muse_charge_quiet(bool quiet)
+{
+    if (quiet == s_quiet || !s_info) return;
+    s_quiet = quiet;
+    lv_obj_set_flag(s_info, LV_OBJ_FLAG_HIDDEN, quiet || !s_was || muse_ui_dim() || muse_face_edit_active());
+}
+
+static void tick(void);
+
 void muse_charge_tick(void)
 {
     if (!s_arc) return;
+    tick();
+    if (s_quiet && !lv_obj_has_flag(s_info, LV_OBJ_FLAG_HIDDEN)) lv_obj_add_flag(s_info, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void tick(void)
+{
     /* The face editor previews the rim (the glow): the ring and its words
      * step aside while it's open, and come back after. */
     static bool hid;

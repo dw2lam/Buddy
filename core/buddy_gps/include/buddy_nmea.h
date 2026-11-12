@@ -18,6 +18,9 @@ typedef struct {
     uint8_t hour, min, sec; /* UTC */
     uint8_t day, month;
     uint16_t year;          /* 0 until an RMC has one */
+    uint16_t msec;          /* the UTC time's fraction of a second, when it has one */
+    uint32_t rmc_seq;       /* counts RMC sentences: each one is a new speed */
+    int32_t rmc_ms;         /* that speed's UTC time of day in ms (a GGA moves hour..msec on); -1 without one */
 } buddy_gps_fix_t;
 
 typedef struct {

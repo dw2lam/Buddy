@@ -38,6 +38,7 @@ static void hms(const char *v, buddy_gps_fix_t *fix)
         fix->hour = (uint8_t)((v[0] - '0') * 10 + v[1] - '0');
         fix->min = (uint8_t)((v[2] - '0') * 10 + v[3] - '0');
         fix->sec = (uint8_t)((v[4] - '0') * 10 + v[5] - '0');
+        fix->msec = v[6] == '.' ? (uint16_t)(atof(v + 6) * 1000 + 0.5) : 0;
     }
 }
 
@@ -47,6 +48,8 @@ static bool parse_rmc(char **f, int n, buddy_gps_fix_t *fix)
         return false;
     }
     hms(f[1], fix);
+    fix->rmc_seq++;
+    fix->rmc_ms = strlen(f[1]) >= 6 ? ((fix->hour * 60 + fix->min) * 60 + fix->sec) * 1000 + fix->msec : -1;
     fix->valid = f[2][0] == 'A';
     if (fix->valid) {
         coord(f[3], f[4], &fix->lat);

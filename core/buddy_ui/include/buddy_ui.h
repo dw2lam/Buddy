@@ -141,7 +141,7 @@ lv_obj_t *bui_icon_plate(lv_obj_t *parent, const char *icon, uint32_t color, int
 /* Buddy's own glyphs (scripts/gen_icons.py): 48 px A8 masks, tinted white on a plate. */
 extern const lv_image_dsc_t bui_glyph_mic, bui_glyph_notes, bui_glyph_music, bui_glyph_map, bui_glyph_chat,
     bui_glyph_compass, bui_glyph_backtrack, bui_glyph_folder, bui_glyph_palette, bui_glyph_gear,
-    bui_glyph_weather, bui_glyph_stream;
+    bui_glyph_weather, bui_glyph_stream, bui_glyph_gauge;
 /* 28 px line glyphs for a home screen's controls. */
 extern const lv_image_dsc_t bui_glyph_speaker, bui_glyph_speaker_off, bui_glyph_mic_line, bui_glyph_power,
     bui_glyph_wifi, bui_glyph_moon, bui_glyph_airplay, bui_glyph_aod, bui_glyph_torch, bui_glyph_sun,
