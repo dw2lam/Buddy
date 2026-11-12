@@ -273,6 +273,13 @@ bool sim_command(const char *raw)
     char line[1200];
     snprintf(line, sizeof(line), "%s", raw);
     line[strcspn(line, "\r\n")] = '\0';
+    if (!strncmp(line, "pic:", 4)) {
+        extern bool sim_display_pic_shot(int page, const char *path);
+        int page = atoi(line + 4);
+        const char *c = strchr(line + 4, ':');
+        if (c) sim_display_pic_shot(page, c + 1);
+        return true;
+    }
     if (!strncmp(line, "shot:", 5)) {
         sim_display_shot(line + 5);
         return true;

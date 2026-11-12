@@ -133,33 +133,15 @@ int muse_charge_home_rim(int *pct)
 
 bool muse_charge_showing(void) { return s_was; }
 
-/* The full-screen charging view: up when it's plugged in, and again after a
- * while idle on the face while it charges; down on a touch (the view takes
- * it), unplugging, a voice turn, leaving the face or sleep. */
+/* The full-screen charging view is off: on the charger the home dims and
+ * sleeps as it does off it. Up over always-on, the view kept the screen
+ * awake and fought the dim face. Only one left up (a bench) is taken down. */
 static void charge_view(muse_power_t p, bool charging, int pct)
 {
-    bool plugged = s_sim >= 0 || (p.usb && p.battery_pct >= 0);
-    bool face = muse_ui_face_idle();
-    static bool was_plugged;
-    bool just = plugged && !was_plugged;
-    was_plugged = plugged;
-    static int64_t shown_at;
-    int64_t now = esp_timer_get_time();
-    if (muse_charge_view_showing()) {
-        if (!plugged || !face || muse_battcal_active()) {
-            muse_charge_view_hide();
-        } else {
-            muse_charge_view_set(pct, charging);
-            /* Up for three minutes (the screen kept awake), then it sleeps as
-             * usual: a still number on an OLED for hours would mark it. */
-            if (now - shown_at < 3 * 60 * 1000000LL) muse_state_poke();
-        }
-        return;
-    }
-    if (!plugged || !face || muse_settings_charge_view() == MUSE_CHARGE_OFF || muse_battcal_active()) return;
-    if (just || muse_state_idle_secs() > 20) {
-        if (muse_charge_view_show(muse_settings_charge_view(), pct, charging)) shown_at = now;
-    }
+    (void)p;
+    (void)charging;
+    (void)pct;
+    if (muse_charge_view_showing()) muse_charge_view_hide();
 }
 
 void muse_charge_quiet(bool quiet)

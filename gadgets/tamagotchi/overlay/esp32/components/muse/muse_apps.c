@@ -502,7 +502,8 @@ static void on_mus_volume(lv_event_t *e)
     muse_settings_set_volume(lv_slider_get_value(lv_event_get_current_target(e)));
 }
 
-/* AirPlay: off until it's switched on here (it costs RAM and power). */
+/* AirPlay: on only while this app is open and it's switched on here (it costs
+ * RAM and power). */
 static lv_obj_t *s_ap_lbl;
 static uint32_t s_ap_seq = UINT32_MAX;
 
@@ -539,6 +540,7 @@ static void on_airplay(lv_event_t *e)
 static void mus_build(lv_obj_t *page)
 {
     s_page = page;
+    muse_airplay_app(true);
     lv_obj_t *list = bui_list(page);
     bui_toggle(list, "AirPlay", muse_airplay_wanted(), on_airplay, NULL);
     s_ap_lbl = bui_text(list, BUI_FOOTNOTE, bui_theme()->secondary_label, "");
@@ -564,7 +566,11 @@ static void mus_build(lv_obj_t *page)
     }
 }
 
-static void mus_close(void) { s_ap_lbl = NULL; }
+static void mus_close(void)
+{
+    s_ap_lbl = NULL;
+    muse_airplay_app(false);   /* AirPlay only while Music is open */
+}
 
 static void mus_tick(void)
 {

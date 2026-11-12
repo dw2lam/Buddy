@@ -11,7 +11,8 @@ typedef struct {
     uint32_t seq;   /* changes with every event */
 } muse_airplay_status_t;
 
-void muse_airplay_start(void);   /* at boot: on again if it was left on */
+void muse_airplay_start(void);   /* at boot: nothing, AirPlay waits for the Music app */
+void muse_airplay_app(bool open);   /* the Music app opened or closed: on while it's open and switched on */
 /* The switch (saved): on, "Buddy" shows in AirPlay lists once Wi-Fi is up;
  * off, the receiver stops and frees what it can. */
 void muse_airplay_set(bool on);

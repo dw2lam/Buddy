@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "boards/muse_lcd_bands.h"
+#include "muse_scroll.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -145,6 +146,20 @@ void sim_display_perf(void)
     s_perf_t0 = now;
 }
 
+static uint8_t *s_mirror[MUSE_LCD_MIRROR_PARTS];   /* muse_lcd_bands_mirror */
+static int s_mirror_n, s_mirror_rows;
+static size_t s_mirror_stride;
+
+void muse_lcd_bands_mirror(uint8_t *const *parts, int n, int part_rows, size_t stride)
+{
+    pthread_mutex_lock(&s_gram_lock);
+    s_mirror_n = part_rows > 0 && n <= MUSE_LCD_MIRROR_PARTS ? n : 0;
+    for (int i = 0; i < s_mirror_n; i++) s_mirror[i] = parts[i];
+    s_mirror_rows = part_rows;
+    s_mirror_stride = stride;
+    pthread_mutex_unlock(&s_gram_lock);
+}
+
 static void flush_cb(lv_display_t *disp, const lv_area_t *a, uint8_t *px)
 {
     int64_t now = sim_uptime_us();
@@ -164,6 +179,9 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *a, uint8_t *px)
         const uint8_t *src = px + (size_t)y * w * 2;
         uint16_t *dst = s_gram + (size_t)(a->y1 + y) * W + a->x1;
         for (int x = 0; x < w; x++) dst[x] = (uint16_t)(src[2 * x] << 8 | src[2 * x + 1]);   /* swapped */
+        int r = a->y1 + y, part = s_mirror_rows ? r / s_mirror_rows : 0;
+        if (part < s_mirror_n)
+            memcpy(s_mirror[part] + (size_t)(r - part * s_mirror_rows) * s_mirror_stride + (size_t)a->x1 * 2, src, (size_t)w * 2);
     }
     pthread_mutex_unlock(&s_gram_lock);
     bool last = lv_display_flush_is_last(disp);
@@ -441,6 +459,28 @@ void sim_display_compose(uint8_t *rgba, bool seen)
         }
     }
     pthread_mutex_unlock(&s_gram_lock);
+}
+
+/* "pic:N:PATH": page N's swipe picture (muse_scroll), for tests. */
+bool sim_display_pic_shot(int page, const char *path)
+{
+    uint8_t *rgba = malloc((size_t)W * H * 4);
+    if (!rgba) return false;
+    bool ok = sim_display_lock(1000);
+    for (int y = 0; ok && y < H; y++) {
+        const uint16_t *row = muse_scroll_picture_row(page, y);
+        if (!row) { ok = false; break; }
+        for (int x = 0; x < W; x++) {
+            uint16_t c = (uint16_t)(row[x] >> 8 | row[x] << 8);
+            uint8_t *o = rgba + ((size_t)y * W + x) * 4;
+            o[0] = (uint8_t)((c >> 11) << 3); o[1] = (uint8_t)(((c >> 5) & 63) << 2); o[2] = (uint8_t)((c & 31) << 3); o[3] = 255;
+        }
+    }
+    sim_display_unlock();
+    ok = ok && sim_png_write(path, rgba, W, H);
+    free(rgba);
+    fprintf(stderr, "%s %s\n", ok ? "@pic" : "@pic FAILED", path);
+    return ok;
 }
 
 bool sim_display_shot(const char *path)

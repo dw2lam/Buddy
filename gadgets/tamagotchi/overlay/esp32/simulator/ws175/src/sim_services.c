@@ -735,6 +735,7 @@ uint32_t muse_hatch_last_reply(char *out, size_t cap)
 /* ======================= AirPlay ======================= */
 
 void muse_airplay_start(void) {}
+void muse_airplay_app(bool open) { (void)open; }
 void muse_airplay_set(bool on)
 {
     if (on) ESP_LOGW("muse_airplay", "AirPlay isn't simulated: the receiver stays off");

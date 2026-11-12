@@ -23,6 +23,8 @@
 void muse_pixel_apply(void);
 /* True for the smooth avatars: redraw by bounding box, not by cell. */
 bool muse_pixel_smooth(void);
+/* Dancing to music now: quick moves. */
+bool muse_pixel_dancing(void);
 void muse_pixel_bbox(int *x0, int *y0, int *x1, int *y1);
 /* Roll (the avatar's Tilt setting 2): where it has rolled to, px from its
  * place. free: on the face and idle, else it goes home. bx, by: its body's

@@ -77,6 +77,8 @@ void muse_pixel_music(float bpm, float level)
 
 bool muse_pixel_smooth(void) { return !s_classic && s_av; }
 
+bool muse_pixel_dancing(void) { return s_music_bpm > 0 && muse_settings_avatar_dance(); }
+
 #define RGB565(rgb) (uint16_t)((((rgb) >> 19 & 0x1f) << 11) | (((rgb) >> 10 & 0x3f) << 5) | ((rgb) >> 3 & 0x1f))
 #define LCD_PAPER 0xb7c29a
 #define LCD_INK 0x262b1f

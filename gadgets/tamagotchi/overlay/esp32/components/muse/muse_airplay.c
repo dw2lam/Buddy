@@ -136,9 +136,14 @@ static void want(bool on)
     }
 }
 
-void muse_airplay_start(void)
+/* AirPlay runs only while the Music app is open with its switch on: at
+ * boot and in the background it's off, its memory (~0.8 MB of PSRAM) and
+ * Wi-Fi time given back. */
+void muse_airplay_start(void) {}
+
+void muse_airplay_app(bool open)
 {
-    if (muse_settings_airplay()) want(true);
+    want(open && muse_settings_airplay());
 }
 
 void muse_airplay_set(bool on)

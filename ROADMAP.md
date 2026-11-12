@@ -27,6 +27,9 @@ Tested by driving the real UI with simulated touch and GPS, on the board:
 - Always on (Settings > Sleep): asleep, the face stays up, dim, with the avatar dozing; Wake on motion: picking it up wakes the screen (QMI8658 move detection)
 - Subtle home controls: thin mute, mic and power glyphs with no plates
 - New York legible: cut at each size's own optical size (the variable font's default is its hairline display cut)
+- Face at rest: Muse animates at a steady 30 fps (was ~34, uneven), the UI core ~40% busy (was ~85%); a swipe from the face starts after a ~20 ms catch-up of Muse's area, not a 60 ms repicture; whole-screen redraws are copied into the page's picture as they go
+- Swipe pictures in four strips, a PSRAM cache: kept for the page and the one being swiped to, let go under 128 KB free, none in the first 15 s
+- Memory: AirPlay only while the Music app is open and switched on, its buffer 4 s (was 8 s, 1.4 MB); compact voice buffers on this board (~220 KB, was ~830 KB); charging screen off (on the charger the home just dims)
 - Server outages: the link's reconnect wait no longer starts over on each credential refresh, and after two minutes of failures it rises to 60 s (was a TLS handshake every 2-8 s while the VM answered 502)
 
 ## Needs real hardware to confirm

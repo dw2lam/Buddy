@@ -23,7 +23,10 @@ typedef struct __attribute__((packed)) {
   uint8_t reserved;
 } audio_frame_header_t;
 
-#define MAX_RING_BUFFER_FRAMES 1000
+/* Buddy: 500 packets, ~4 s at 44.1 kHz (was 1000, ~8 s and 1.4 MB of PSRAM
+ * held the whole time AirPlay is on). Realtime streams ask for ~2 s; buffered
+ * ones wait when it's nearly full (audio_stream_buffered.c). */
+#define MAX_RING_BUFFER_FRAMES 500
 #define BYTES_PER_FRAME                                          \
   ((size_t)sizeof(audio_frame_header_t) +                        \
    ((size_t)AAC_FRAMES_PER_PACKET * (size_t)AUDIO_MAX_CHANNELS * \
