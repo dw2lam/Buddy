@@ -97,6 +97,17 @@ static uint8_t *grow_buffer(uint8_t *old_buf, size_t old_size, size_t new_size,
   return new_buf;
 }
 
+// Buddy: once a big request (a cover) is handled, back to the small buffer:
+// PSRAM is short and the connection lasts as long as the music.
+static void shrink_buffer(uint8_t **buffer, size_t *cap, size_t len) {
+  if (*cap <= RTSP_BUFFER_INITIAL || len + 1024 > RTSP_BUFFER_INITIAL) return;
+  uint8_t *b = grow_buffer(*buffer, *cap, RTSP_BUFFER_INITIAL, len);
+  if (b) {
+    *buffer = b;
+    *cap = RTSP_BUFFER_INITIAL;
+  }
+}
+
 // Process buffered RTSP requests
 static void process_rtsp_buffer(client_slot_t *slot, uint8_t *buffer,
                                 size_t *buf_len) {
@@ -205,8 +216,9 @@ static void client_task(void *pvParameters) {
       // Encrypted mode
       while (server_running && conn->encrypted_mode && !slot->should_stop) {
         if (buf_len >= buf_capacity - 1024) {
-          size_t new_cap = buf_capacity < RTSP_BUFFER_LARGE ? RTSP_BUFFER_LARGE
-                                                            : buf_capacity * 2;
+          // Buddy: doubled as a request needs it (a cover, ~30-150 KB),
+          // not straight to the most, and given back after (shrink_buffer).
+          size_t new_cap = buf_capacity * 2;
           if (new_cap > RTSP_BUFFER_LARGE) {
             goto cleanup;
           }
@@ -230,14 +242,14 @@ static void client_task(void *pvParameters) {
 
         buf_len += (size_t)block_len;
         process_rtsp_buffer(slot, buffer, &buf_len);
+        shrink_buffer(&buffer, &buf_capacity, buf_len);
       }
       goto cleanup;
     }
 
     // Plain-text mode
     if (buf_len >= buf_capacity - 1024) {
-      size_t new_cap = buf_capacity < RTSP_BUFFER_LARGE ? RTSP_BUFFER_LARGE
-                                                        : buf_capacity * 2;
+      size_t new_cap = buf_capacity * 2;   // Buddy: as above
       if (new_cap > RTSP_BUFFER_LARGE) {
         break;
       }
@@ -259,6 +271,7 @@ static void client_task(void *pvParameters) {
     }
     buf_len += (size_t)recv_len;
     process_rtsp_buffer(slot, buffer, &buf_len);
+    shrink_buffer(&buffer, &buf_capacity, buf_len);
   }
 
 cleanup:

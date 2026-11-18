@@ -161,6 +161,9 @@ bool sim_gps_load_replay(const char *path);
 void sim_gps_status(char *out, size_t cap);
 int sim_gps_points(double *lat, double *lon, int max);
 
+/* ---- AirPlay (sim_services.c): a pretend sender ---- */
+void sim_airplay_cmd(const char *v);
+
 /* ---- Wi-Fi (sim_services.c) ---- */
 void sim_wifi_set_aps_default(void);
 void sim_wifi_tick(void);

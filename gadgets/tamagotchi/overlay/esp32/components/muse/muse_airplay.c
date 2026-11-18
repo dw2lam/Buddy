@@ -18,6 +18,7 @@
 #include "freertos/task.h"
 #include "freertos/idf_additions.h"
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "muse_audio.h"
 #include "muse_media.h"
 #include "muse_pixel_buddy.h"
@@ -30,6 +31,7 @@ static const char *TAG = "muse_airplay";
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static muse_airplay_status_t s_st;
 static volatile bool s_has_speaker;
+static int s_rate;
 
 static bool sink_begin(int rate)
 {
@@ -38,6 +40,7 @@ static bool sink_begin(int rate)
         return false;    /* Muse is talking: this audio waits */
     }
     muse_audio_set_rate(rate);
+    s_rate = rate;
     s_has_speaker = true;
     ESP_LOGI(TAG, "playing at %d Hz", rate);
     return true;
@@ -46,6 +49,7 @@ static bool sink_begin(int rate)
 static void sink_write(const int16_t *lr, size_t frames)
 {
     muse_audio_write_stereo(lr, frames);
+    muse_np_audio(lr, frames, s_rate);
     static int n;
     if (++n % 8 == 0) {
         float level = airplay_level();
@@ -60,9 +64,12 @@ static void sink_end(void)
     muse_pixel_music(0, 0);
     s_has_speaker = false;
     s_st.level = 0;
+    muse_np_stop();
     muse_voice_lease(false);
     ESP_LOGI(TAG, "speaker given back");
 }
+
+static void art_set(muse_np_art_t a);
 
 static void on_event(airplay_event_t ev, const airplay_track_t *t)
 {
@@ -87,7 +94,57 @@ static void on_event(airplay_event_t ev, const airplay_track_t *t)
     }
     s_st.seq++;
     portEXIT_CRITICAL(&s_mux);
+    if (ev == AIRPLAY_DISCONNECTED) art_set((muse_np_art_t){ 0 });   /* the cover goes with the sender */
 }
+
+/* The cover: decoded on the RTSP task as it arrives (~0.1-0.3 s for a
+ * 600 px JPEG; the sender only waits for its reply), then left for the
+ * Music app to take. */
+static muse_np_art_t s_art;
+static bool s_art_new;
+
+static void art_set(muse_np_art_t a)
+{
+    portENTER_CRITICAL(&s_mux);
+    muse_np_art_t old = s_art;
+    s_art = a;
+    s_art_new = true;
+    s_st.seq++;
+    portEXIT_CRITICAL(&s_mux);
+    heap_caps_free(old.px);
+}
+
+static void on_artwork(const uint8_t *data, size_t len, bool png)
+{
+    muse_np_art_t a = { 0 };
+    if (data && len && !png) {
+        int64_t t0 = esp_timer_get_time();
+        if (muse_np_decode(data, len, MUSE_AIRPLAY_ART_PX, &a)) {
+            ESP_LOGI(TAG, "cover %dx%d from %u bytes in %d ms", a.w, a.h, (unsigned)len,
+                     (int)((esp_timer_get_time() - t0) / 1000));
+        } else {
+            ESP_LOGW(TAG, "couldn't decode the cover (%u bytes)", (unsigned)len);
+        }
+    } else if (png) {
+        ESP_LOGW(TAG, "a PNG cover: not shown");
+    }
+    art_set(a);
+}
+
+bool muse_airplay_art(muse_np_art_t *out)
+{
+    portENTER_CRITICAL(&s_mux);
+    bool changed = s_art_new;
+    if (changed) {
+        *out = s_art;
+        memset(&s_art, 0, sizeof(s_art));
+        s_art_new = false;
+    }
+    portEXIT_CRITICAL(&s_mux);
+    return changed;
+}
+
+void muse_airplay_bands(uint8_t out[MUSE_NP_BANDS]) { muse_np_bands(out); }
 
 /* Starts and stops the receiver as wanted, once Wi-Fi is up, then goes:
  * with AirPlay off nothing of it is left running. Its stack is in PSRAM;
@@ -102,6 +159,7 @@ static void worker(void *arg)
         .name = "Buddy",
         .sink = { .begin = sink_begin, .write = sink_write, .end = sink_end },
         .on_event = on_event,
+        .on_artwork = on_artwork,
     };
     for (;;) {
         if (s_want && !airplay_running() && muse_wifi_connected()) {
@@ -112,6 +170,8 @@ static void worker(void *arg)
             portENTER_CRITICAL(&s_mux);
             memset(&s_st, 0, sizeof(s_st));
             portEXIT_CRITICAL(&s_mux);
+            art_set((muse_np_art_t){ 0 });
+            muse_np_stop();
         }
         if (!s_want && !airplay_running()) break;
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2000));

@@ -63,6 +63,10 @@ static void on_rtsp(rtsp_event_t event, const rtsp_event_data_t *data, void *arg
   }
 }
 
+void airplay_buddy_artwork(const uint8_t *data, size_t len, bool png) {
+  if (s_running && s_cfg.on_artwork) s_cfg.on_artwork(data, len, png);
+}
+
 esp_err_t airplay_prepare(void) { return hap_init(); }
 
 esp_err_t airplay_start(const airplay_config_t *config) {

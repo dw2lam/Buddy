@@ -14,7 +14,9 @@
  *    replies with the panel's reply text and a few seconds of speech-like
  *    audio, so listening -> thinking -> speaking -> idle and the reply card
  *    run as on the board. Nothing is sent anywhere.
- *  - AirPlay: never starts (its receiver isn't simulated).
+ *  - AirPlay: a pretend sender driven by sim.airplay=... (no audio out):
+ *    the Now Playing page, its cover and spectrum, through the firmware's
+ *    own decoder and analyser.
  */
 #include <math.h>
 #include <pthread.h>
@@ -24,6 +26,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "muse_airplay.h"
 #include "muse_audio.h"
@@ -34,6 +37,8 @@
 #include "muse_state.h"
 #include "muse_voice.h"
 #include "muse_wifi.h"
+#include "muse_tts.h"
+#include "minimp3.h"
 #include "sim.h"
 
 static const char *TAG = "sim_link";
@@ -491,6 +496,12 @@ void muse_ble_command(char *cmd)
         else muse_settings_set_wifi("", "");
     } else if (!strcmp(cmd, "hatch.test")) {
         muse_hatch_test();
+    } else if (!strcmp(cmd, "tts.key")) {
+        muse_settings_set_tts_key(v);
+    } else if (!strcmp(cmd, "tts.voice")) {
+        muse_settings_set_tts_voice(v);
+    } else if (!strcmp(cmd, "pet_name")) {
+        muse_settings_set_pet_name(v);   /* empty: not named */
     } else if (!strcmp(cmd, "volume") && parse_int(v, 0, 100, &n)) {
         muse_settings_set_volume(n);
     } else if (!strcmp(cmd, "speaker") && parse_int(v, 0, 1, &n)) {
@@ -506,7 +517,7 @@ void muse_ble_command(char *cmd)
     } else {
         res = "error: unknown command or bad value";
     }
-    bool secret = !strcmp(cmd, "wifi.pass") || !strncmp(cmd, "hatch.token", 11);
+    bool secret = !strcmp(cmd, "wifi.pass") || !strncmp(cmd, "hatch.token", 11) || !strcmp(cmd, "tts.key");
     ESP_LOGI("muse_ble", "cmd %s%s%s -> %s", cmd, secret ? "" : "=", secret ? "" : v, res);
     muse_state_poke();
 }
@@ -582,6 +593,87 @@ size_t muse_hatch_turn_audio_wait(const int16_t *pcm, size_t frames, int wait_ms
     return frames;
 }
 
+/*
+ * The reply spoken by Fish Audio when a key is set (>tts.key=, as on the
+ * board): the firmware's own muse_tts.c fetches it, through the Mac, and
+ * the MP3 is decoded here to the voice path's 16 kHz in place of the
+ * stand-in's hum. Heard only with sim.speaker=1.
+ */
+static struct {
+    bool on, ended;
+    mp3dec_t dec;
+    uint8_t mp3[64 * 1024];
+    size_t mp3_len;
+    int16_t *pcm;               /* 16 kHz, all of it so far */
+    size_t pcm_len, pcm_cap, pcm_pos;
+    double frac;                /* resampling: where in the source we are */
+} s_say;
+
+static void say_append(const int16_t *src, int n, int hz)
+{
+    double step = (double)hz / MUSE_AUDIO_RATE;
+    for (;;) {
+        int i = (int)s_say.frac;
+        if (i + 1 >= n) break;
+        double f = s_say.frac - i;
+        if (s_say.pcm_len == s_say.pcm_cap) {
+            s_say.pcm_cap = s_say.pcm_cap ? s_say.pcm_cap * 2 : MUSE_AUDIO_RATE * 8;
+            s_say.pcm = realloc(s_say.pcm, s_say.pcm_cap * sizeof(int16_t));
+        }
+        s_say.pcm[s_say.pcm_len++] = (int16_t)(src[i] + (src[i + 1] - src[i]) * f);
+        s_say.frac += step;
+    }
+    s_say.frac -= n - 1;
+    if (s_say.frac < 0) s_say.frac = 0;
+}
+
+/* What's come of the MP3, decoded; the stand-in's lock held. */
+static void say_pump(void)
+{
+    if (!s_say.on || s_say.ended) return;
+    bool done = false, failed = false;
+    size_t n;
+    while (s_say.mp3_len < sizeof(s_say.mp3) &&
+           (n = muse_tts_read(s_say.mp3 + s_say.mp3_len, sizeof(s_say.mp3) - s_say.mp3_len, &done, &failed)) > 0) {
+        s_say.mp3_len += n;
+    }
+    size_t off = 0;
+    static int16_t pcm[MINIMP3_MAX_SAMPLES_PER_FRAME];
+    while (s_say.mp3_len - off > (done ? 0 : 1445)) {
+        mp3dec_frame_info_t info;
+        int got = mp3dec_decode_frame(&s_say.dec, s_say.mp3 + off, (int)(s_say.mp3_len - off), pcm, &info);
+        if (!info.frame_bytes) {
+            if (done) off = s_say.mp3_len;
+            break;
+        }
+        off += info.frame_bytes;
+        if (got && info.channels == 2) {
+            for (int k = 0; k < got; k++) pcm[k] = (int16_t)((pcm[2 * k] + pcm[2 * k + 1]) / 2);
+        }
+        if (got) say_append(pcm, got, info.hz);
+    }
+    memmove(s_say.mp3, s_say.mp3 + off, s_say.mp3_len - off);
+    s_say.mp3_len -= off;
+    if (done) {
+        s_say.ended = true;
+        ESP_LOGI("sim_tts", "%s: %.1f s of speech", failed && !s_say.pcm_len ? "no speech (shown instead)" : "spoken",
+                 (double)s_say.pcm_len / MUSE_AUDIO_RATE);
+        if (!s_say.pcm_len) s_say.on = false;   /* back to the hum's timing, as the board falls back to reading pace */
+    }
+}
+
+static void say_start(const char *text)
+{
+    s_say.on = s_say.ended = false;
+    s_say.mp3_len = s_say.pcm_len = s_say.pcm_pos = 0;
+    s_say.frac = 0;
+    mp3dec_init(&s_say.dec);
+    if (muse_settings_speaker_on() && muse_tts_ready() && muse_tts_start(text, strlen(text))) {
+        s_say.on = true;
+        ESP_LOGI("sim_tts", "speaking the reply with Fish Audio");
+    }
+}
+
 static void finish_turn(void)
 {
     sim_lock();
@@ -607,8 +699,10 @@ void muse_hatch_turn_end(void)
 
 void muse_hatch_turn_cancel(void)
 {
+    muse_tts_cancel();
     pthread_mutex_lock(&s_hlock);
     s_t.phase = T_IDLE;
+    s_say.on = false;
     pthread_mutex_unlock(&s_hlock);
 }
 
@@ -633,11 +727,13 @@ muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
         } else if (s_t.sent_heard && !s_t.sent_reply &&
                    since > (g_sim.agent_delay_ms > 0 ? g_sim.agent_delay_ms : 1800) * 1000LL) {
             s_t.sent_reply = true;
+            say_start(s_t.reply);
             snprintf(text, cap, "%s", s_t.reply);
             snprintf(s_last, sizeof(s_last), "%s", s_t.reply);
             s_last_ver++;
             ev = MUSE_HATCH_EV_REPLY;
-        } else if (s_t.sent_reply && !s_t.audio_left && !s_t.sent_done) {
+        } else if (s_t.sent_reply && !s_t.audio_left && !s_t.sent_done &&
+                   !(s_say.on && (!s_say.ended || s_say.pcm_pos < s_say.pcm_len))) {
             s_t.sent_done = true;
             s_t.phase = T_IDLE;
             text[0] = '\0';
@@ -652,7 +748,16 @@ size_t muse_hatch_turn_read(int16_t *pcm, size_t frames, int wait_ms)
 {
     pthread_mutex_lock(&s_hlock);
     size_t n = 0;
-    if (s_t.sent_reply && s_t.audio_left) {
+    if (s_t.sent_reply && s_say.on) {
+        say_pump();
+        n = s_say.pcm_len - s_say.pcm_pos < frames ? s_say.pcm_len - s_say.pcm_pos : frames;
+        memcpy(pcm, s_say.pcm + s_say.pcm_pos, n * sizeof(int16_t));
+        s_say.pcm_pos += n;
+        s_t.audio_left = 0;   /* the hum's not wanted */
+        if (s_say.on) {
+            s_t.audio_total = s_say.ended ? s_say.pcm_len : s_say.pcm_len + MUSE_AUDIO_RATE;
+        }
+    } else if (s_t.sent_reply && s_t.audio_left) {
         n = frames < s_t.audio_left ? frames : s_t.audio_left;
         for (size_t i = 0; i < n; i++) {
             /* Syllables: a 180 Hz voice, its loudness rising and falling 4 times a second. */
@@ -674,7 +779,8 @@ float muse_chat_turn_progress(size_t played)
 {
     (void)played;
     pthread_mutex_lock(&s_hlock);
-    float f = s_t.audio_total ? 1 - (float)s_t.audio_left / (float)s_t.audio_total : 0;
+    float f = s_say.on ? (s_t.audio_total ? (float)s_say.pcm_pos / (float)s_t.audio_total : 0)
+              : s_t.audio_total ? 1 - (float)s_t.audio_left / (float)s_t.audio_total : 0;
     pthread_mutex_unlock(&s_hlock);
     return f;
 }
@@ -733,15 +839,216 @@ uint32_t muse_hatch_last_reply(char *out, size_t cap)
 }
 
 /* ======================= AirPlay ======================= */
+/*
+ * A pretend sender, driven from the console (sim.airplay=..., see
+ * sim_airplay_cmd), so the Music app's Now Playing page can be seen: the
+ * same switch logic as muse_airplay.c, the cover through the firmware's own
+ * decoder (muse_np.c) and the spectrum from a synthesised beat fed through
+ * the firmware's analyser as the real sink would, silently.
+ */
+static pthread_mutex_t s_ap_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool s_ap_want;
+static muse_airplay_status_t s_ap;
+static muse_np_art_t s_ap_art;
+static bool s_ap_art_new;
+static int s_ap_track;
+static double s_ap_t;          /* seconds of music synthesised */
+static int64_t s_ap_last_us;
+static const char *const s_ap_titles[][2] = {
+    { "Harbour Lights", "The Paper Moons" },
+    { "Neon Tide", "Juniper Coast" },
+    { "Slow Orbit", "Mara Vale" },
+};
+
+static void ap_seq(void) { s_ap.seq++; }
+
+static void ap_want(bool on)
+{
+    pthread_mutex_lock(&s_ap_lock);
+    s_ap_want = on;
+    s_ap.running = on;
+    if (!on) {
+        s_ap.connected = s_ap.playing = false;
+        s_ap.title[0] = s_ap.artist[0] = 0;
+    }
+    ap_seq();
+    pthread_mutex_unlock(&s_ap_lock);
+    if (!on) muse_np_stop();
+}
+
+static void ap_set_track(int i)
+{
+    int n = (int)(sizeof(s_ap_titles) / sizeof(s_ap_titles[0]));
+    s_ap_track = ((i % n) + n) % n;
+    snprintf(s_ap.title, sizeof(s_ap.title), "%s", s_ap_titles[s_ap_track][0]);
+    snprintf(s_ap.artist, sizeof(s_ap.artist), "%s", s_ap_titles[s_ap_track][1]);
+    snprintf(s_ap.album, sizeof(s_ap.album), "Simulated");
+}
+
+static void ap_art_set(muse_np_art_t a)
+{
+    pthread_mutex_lock(&s_ap_lock);
+    muse_np_art_t old = s_ap_art;
+    s_ap_art = a;
+    s_ap_art_new = true;
+    ap_seq();
+    pthread_mutex_unlock(&s_ap_lock);
+    heap_caps_free(old.px);
+}
+
+void sim_airplay_cmd(const char *v)
+{
+    if (!strcmp(v, "play") || !strcmp(v, "pause")) {
+        pthread_mutex_lock(&s_ap_lock);
+        if (!s_ap.running) {
+            pthread_mutex_unlock(&s_ap_lock);
+            ESP_LOGW("sim_airplay", "not running: open Music with AirPlay switched on");
+            return;
+        }
+        s_ap.connected = true;
+        s_ap.playing = !strcmp(v, "play");
+        if (!s_ap.title[0]) ap_set_track(0);
+        ap_seq();
+        pthread_mutex_unlock(&s_ap_lock);
+    } else if (!strcmp(v, "stop")) {
+        pthread_mutex_lock(&s_ap_lock);
+        s_ap.connected = s_ap.playing = false;
+        s_ap.title[0] = s_ap.artist[0] = s_ap.album[0] = 0;
+        ap_seq();
+        pthread_mutex_unlock(&s_ap_lock);
+        ap_art_set((muse_np_art_t){ 0 });
+        muse_np_stop();
+    } else if (!strncmp(v, "art:", 4)) {
+        /* As the RTSP task would: decode on arrival, leave it for the app. */
+        FILE *f = fopen(v + 4, "rb");
+        if (!f) {
+            ESP_LOGW("sim_airplay", "no cover at %s", v + 4);
+            return;
+        }
+        fseek(f, 0, SEEK_END);
+        long n = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        uint8_t *buf = malloc(n > 0 ? (size_t)n : 1);
+        size_t got = buf ? fread(buf, 1, (size_t)n, f) : 0;
+        fclose(f);
+        muse_np_art_t a = { 0 };
+        int64_t t0 = esp_timer_get_time();
+        bool ok = got && muse_np_decode(buf, got, MUSE_AIRPLAY_ART_PX, &a);
+        ESP_LOGI("sim_airplay", "cover %s: %dx%d tint %06x from %zu bytes in %lld us", ok ? "decoded" : "NOT decoded",
+                 a.w, a.h, (unsigned)a.tint, got, (long long)(esp_timer_get_time() - t0));
+        free(buf);
+        ap_art_set(a);
+    } else if (!strcmp(v, "noart")) {
+        ap_art_set((muse_np_art_t){ 0 });
+    } else {
+        ESP_LOGW("sim_airplay", "sim.airplay=play|pause|stop|art:PATH.jpg|noart");
+    }
+}
 
 void muse_airplay_start(void) {}
-void muse_airplay_app(bool open) { (void)open; }
+void muse_airplay_app(bool open) { ap_want(open && muse_settings_airplay()); }
 void muse_airplay_set(bool on)
 {
-    if (on) ESP_LOGW("muse_airplay", "AirPlay isn't simulated: the receiver stays off");
+    muse_settings_set_airplay(on);
+    ap_want(on);
 }
-bool muse_airplay_wanted(void) { return false; }
-void muse_airplay_status(muse_airplay_status_t *out) { memset(out, 0, sizeof(*out)); }
-void muse_airplay_play_pause(void) {}
-void muse_airplay_next(void) {}
-void muse_airplay_prev(void) {}
+bool muse_airplay_wanted(void) { return s_ap_want; }
+void muse_airplay_status(muse_airplay_status_t *out)
+{
+    pthread_mutex_lock(&s_ap_lock);
+    *out = s_ap;
+    pthread_mutex_unlock(&s_ap_lock);
+}
+void muse_airplay_play_pause(void)
+{
+    pthread_mutex_lock(&s_ap_lock);
+    if (s_ap.connected) {
+        s_ap.playing = !s_ap.playing;
+        ap_seq();
+    }
+    pthread_mutex_unlock(&s_ap_lock);
+}
+static void ap_skip(int d)
+{
+    pthread_mutex_lock(&s_ap_lock);
+    if (s_ap.connected) {
+        ap_set_track(s_ap_track + d);
+        ap_seq();
+    }
+    pthread_mutex_unlock(&s_ap_lock);
+}
+void muse_airplay_next(void) { ap_skip(1); }
+void muse_airplay_prev(void) { ap_skip(-1); }
+
+bool muse_airplay_art(muse_np_art_t *out)
+{
+    pthread_mutex_lock(&s_ap_lock);
+    bool changed = s_ap_art_new;
+    if (changed) {
+        *out = s_ap_art;
+        memset(&s_ap_art, 0, sizeof(s_ap_art));
+        s_ap_art_new = false;
+    }
+    pthread_mutex_unlock(&s_ap_lock);
+    return changed;
+}
+
+/* A beat at 118 bpm: kick, bass line, a chord and hi-hats, 16-bit stereo. */
+static void ap_synth(int16_t *lr, int frames, int rate)
+{
+    static const float bass[8] = { 55.0f, 55.0f, 65.41f, 73.42f, 49.0f, 49.0f, 61.74f, 73.42f };
+    const float beat = 60.0f / 118.0f;
+    uint32_t seed = (uint32_t)(s_ap_t * 1000003.0);
+    for (int i = 0; i < frames; i++) {
+        double t = s_ap_t + (double)i / rate;
+        float tb = fmodf((float)t, beat);              /* into this beat */
+        float te = fmodf((float)t, beat / 2);          /* into this eighth */
+        int bar8 = (int)(t / beat) % 8;
+        float kick = sinf(2 * (float)M_PI * (45.0f + 90.0f * expf(-tb * 30.0f)) * tb) * expf(-tb * 9.0f);
+        float f = bass[bar8];
+        float ph = fmodf((float)t * f, 1.0f);
+        float bs = (2.0f * ph - 1.0f) * 0.35f * (0.6f + 0.4f * expf(-tb * 4.0f));
+        float chord = 0;
+        const float notes[3] = { 261.63f, 329.63f, 392.0f };
+        for (int k = 0; k < 3; k++) chord += sinf(2 * (float)M_PI * notes[k] * (float)t) * 0.08f;
+        seed = seed * 1664525u + 1013904223u;
+        float noise = ((int)(seed >> 9) - (1 << 22)) / (float)(1 << 22);
+        float hat = noise * 0.18f * expf(-te * 60.0f);
+        float v = 0.55f * kick + bs + chord + hat;
+        if (v > 1) v = 1;
+        if (v < -1) v = -1;
+        lr[2 * i] = lr[2 * i + 1] = (int16_t)(v * 26000);
+    }
+    s_ap_t += (double)frames / rate;
+}
+
+void muse_airplay_bands(uint8_t out[MUSE_NP_BANDS])
+{
+    int64_t now = esp_timer_get_time();
+    bool playing;
+    pthread_mutex_lock(&s_ap_lock);
+    playing = s_ap.playing;
+    pthread_mutex_unlock(&s_ap_lock);
+    if (playing) {
+        /* What would have gone to the speaker since the last frame, in the
+         * sink's 352-frame writes (capped: the sim may have paused). */
+        int64_t us = s_ap_last_us ? now - s_ap_last_us : 33000;
+        if (us > 100000) us = 100000;
+        int frames = (int)(us * 44100 / 1000000);
+        static int16_t buf[352 * 2];
+        while (frames > 0) {
+            int n = frames < 352 ? frames : 352;
+            ap_synth(buf, n, 44100);
+            muse_np_audio(buf, (size_t)n, 44100);
+            frames -= n;
+        }
+    }
+    s_ap_last_us = now;
+    muse_np_bands(out);
+    static int dbg;
+    if (getenv("SIM_NP_DEBUG") && ++dbg % 15 == 0) {
+        char t[160]; int o = 0;
+        for (int i = 0; i < MUSE_NP_BANDS; i++) o += snprintf(t + o, sizeof(t) - o, "%d ", out[i]);
+        printf("@bands %s\n", t);
+    }
+}

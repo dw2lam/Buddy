@@ -16,14 +16,17 @@
 #define BUDDY_SD_CMD            1
 #define BUDDY_SD_D0             3
 
-/* GPS on the pins Waveshare's own GNSS variant (-G) uses, which keeps it off
- * UART0, the console on GPIO43 and 44. */
+/* The buddy case's wiring (its build guide): the GPS on the header's RXD and
+ * TXD (GPIO44 and 43; the console is on USB, so UART0's pins are free, and
+ * UART1 takes them), the three buttons on IO17, IO18 and IO16, each
+ * switching to 3V3 through one shared splice (pressed reads high). */
 #define BUDDY_GPS_UART          1
-#define BUDDY_GPS_RX            17      /* to the module's TX */
-#define BUDDY_GPS_TX            18      /* to the module's RX */
+#define BUDDY_GPS_RX            44      /* RXD, to the module's TX */
+#define BUDDY_GPS_TX            43      /* TXD, to the module's RX */
 
-/* Free for a button. GPIO43 and 44 also work once the console leaves UART0. */
-#define BUDDY_BUTTON_GPIO_A     16
+#define BUDDY_BUTTON_GPIO_A     17      /* button A, one dent */
+#define BUDDY_BUTTON_GPIO_B     18      /* button B, two dents */
+#define BUDDY_BUTTON_GPIO_C     16      /* button C, three dents */
 
 /* Shared I2C: AXP2101 0x34, ES8311 0x18, ES7210 0x40, PCF85063 RTC 0x51,
  * QMI8658 IMU 0x6B, TCA9554 0x20, CST9217 touch 0x5A. */

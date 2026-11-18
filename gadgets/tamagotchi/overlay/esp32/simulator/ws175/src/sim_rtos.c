@@ -883,3 +883,97 @@ BaseType_t xTimerDelete(TimerHandle_t t, TickType_t w)
     free(t);
     return pdPASS;
 }
+
+/* ---- stream buffers (freertos/stream_buffer.h) ---- */
+
+#include "freertos/stream_buffer.h"
+
+struct sim_stream {
+    pthread_mutex_t lock;
+    pthread_cond_t changed;
+    uint8_t *buf;
+    size_t size, head, len;
+};
+
+StreamBufferHandle_t xStreamBufferCreate(size_t size, size_t trigger)
+{
+    (void)trigger;
+    struct sim_stream *s = calloc(1, sizeof(*s));
+    if (!s) return NULL;
+    s->buf = malloc(size ? size : 1);
+    s->size = size;
+    pthread_mutex_init(&s->lock, NULL);
+    pthread_cond_init(&s->changed, NULL);
+    return s;
+}
+
+void vStreamBufferDelete(StreamBufferHandle_t s)
+{
+    if (!s) return;
+    pthread_mutex_destroy(&s->lock);
+    pthread_cond_destroy(&s->changed);
+    free(s->buf);
+    free(s);
+}
+
+size_t xStreamBufferSend(StreamBufferHandle_t s, const void *data, size_t len, TickType_t ticks)
+{
+    pthread_mutex_lock(&s->lock);
+    while (s->len == s->size && ticks) {
+        if (!wait_ticks(&s->changed, &s->lock, ticks)) break;
+    }
+    size_t n = s->size - s->len < len ? s->size - s->len : len;
+    for (size_t i = 0; i < n; i++) s->buf[(s->head + s->len + i) % s->size] = ((const uint8_t *)data)[i];
+    s->len += n;
+    if (n) pthread_cond_broadcast(&s->changed);
+    pthread_mutex_unlock(&s->lock);
+    return n;
+}
+
+size_t xStreamBufferReceive(StreamBufferHandle_t s, void *data, size_t len, TickType_t ticks)
+{
+    pthread_mutex_lock(&s->lock);
+    while (!s->len && ticks) {
+        if (!wait_ticks(&s->changed, &s->lock, ticks)) break;
+    }
+    size_t n = s->len < len ? s->len : len;
+    for (size_t i = 0; i < n; i++) ((uint8_t *)data)[i] = s->buf[(s->head + i) % s->size];
+    s->head = (s->head + n) % s->size;
+    s->len -= n;
+    if (n) pthread_cond_broadcast(&s->changed);
+    pthread_mutex_unlock(&s->lock);
+    return n;
+}
+
+BaseType_t xStreamBufferReset(StreamBufferHandle_t s)
+{
+    pthread_mutex_lock(&s->lock);
+    s->head = s->len = 0;
+    pthread_cond_broadcast(&s->changed);
+    pthread_mutex_unlock(&s->lock);
+    return pdPASS;
+}
+
+BaseType_t xStreamBufferIsEmpty(StreamBufferHandle_t s)
+{
+    pthread_mutex_lock(&s->lock);
+    bool e = !s->len;
+    pthread_mutex_unlock(&s->lock);
+    return e ? pdTRUE : pdFALSE;
+}
+
+size_t xStreamBufferSpacesAvailable(StreamBufferHandle_t s)
+{
+    pthread_mutex_lock(&s->lock);
+    size_t n = s->size - s->len;
+    pthread_mutex_unlock(&s->lock);
+    return n;
+}
+
+size_t xStreamBufferBytesAvailable(StreamBufferHandle_t s)
+{
+    pthread_mutex_lock(&s->lock);
+    size_t n = s->len;
+    pthread_mutex_unlock(&s->lock);
+    return n;
+}

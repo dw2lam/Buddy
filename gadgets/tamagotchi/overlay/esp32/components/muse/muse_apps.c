@@ -37,6 +37,7 @@
 #include "buddy_sd.h"
 #include "buddy_track.h"
 #include "esp_heap_caps.h"
+#include "src/misc/cache/instance/lv_image_cache.h"   /* lv_image_cache_drop, when the cover changes */
 #include "esp_log.h"
 #include "muse_audio.h"
 #include "muse_input.h"
@@ -503,15 +504,278 @@ static void on_mus_volume(lv_event_t *e)
 }
 
 /* AirPlay: on only while this app is open and it's switched on here (it costs
- * RAM and power). */
-static lv_obj_t *s_ap_lbl;
+ * RAM and power). While something plays, its Now Playing page: the cover,
+ * the title, the sender's controls, and the music's spectrum round the rim. */
+static lv_obj_t *s_ap_lbl, *s_ap_row;
 static uint32_t s_ap_seq = UINT32_MAX;
+static bool s_ap_opened;   /* its page came up for this connection */
+
+/* The cover, kept while the app's open (its page can close and open again). */
+static muse_np_art_t s_ap_art;
+static lv_image_dsc_t s_ap_art_dsc;
+
+static lv_obj_t *s_apl, *s_apl_img, *s_apl_none, *s_apl_title, *s_apl_artist, *s_apl_play, *s_apl_viz;
+static lv_timer_t *s_apl_timer;
+static uint32_t s_apl_seq = UINT32_MAX;
+static uint32_t s_apl_color;
+
+/*
+ * The spectrum: a bar per band down each side of the rim, mirrored, bass at
+ * the bottom and treble up by the top, leaving the top clear for the back
+ * chevron and its mirror. A bar is a dot when its band is quiet. Each frame
+ * only the groups of bars that changed are redrawn, a few small areas rather
+ * than the screen (the cover never is).
+ */
+#define VIZ_GAP_DEG 56     /* none within this of the top */
+#define VIZ_R0 204         /* bars start here, clear of the controls */
+#define VIZ_LEN 25         /* a full band's extra length */
+#define VIZ_W 6
+#define VIZ_GROUP 3        /* bars redrawn together */
+#define VIZ_GROUPS (MUSE_NP_BANDS / VIZ_GROUP)
+#define VIZ_FRAME_MS 33
+static uint8_t s_viz_len[MUSE_NP_BANDS];   /* each band's bar now, px past VIZ_R0 */
+static float s_viz_dx[MUSE_NP_BANDS], s_viz_dy[MUSE_NP_BANDS];
+
+static void viz_setup(void)
+{
+    float span = (180.0f - VIZ_GAP_DEG) * (float)M_PI / 180.0f;
+    for (int i = 0; i < MUSE_NP_BANDS; i++) {
+        float a = (float)M_PI - (i + 0.5f) * span / MUSE_NP_BANDS;   /* from the top, clockwise */
+        s_viz_dx[i] = sinf(a);
+        s_viz_dy[i] = -cosf(a);
+        s_viz_len[i] = 0;
+    }
+}
+
+/* A group's bars at full length, both sides, as two areas. */
+static void viz_group_area(lv_obj_t *o, int g, lv_area_t *right, lv_area_t *left)
+{
+    lv_area_t c;
+    lv_obj_get_coords(o, &c);
+    float cx = (c.x1 + c.x2 + 1) / 2.0f, cy = (c.y1 + c.y2 + 1) / 2.0f;
+    float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+    for (int i = g * VIZ_GROUP; i < (g + 1) * VIZ_GROUP; i++) {
+        for (int r = VIZ_R0; r <= VIZ_R0 + VIZ_LEN; r += VIZ_LEN) {
+            float x = s_viz_dx[i] * r, y = s_viz_dy[i] * r;
+            if (x < x0) x0 = x;
+            if (x > x1) x1 = x;
+            if (y < y0) y0 = y;
+            if (y > y1) y1 = y;
+        }
+    }
+    int pad = VIZ_W / 2 + 2;
+    right->x1 = (int32_t)(cx + x0) - pad;
+    right->x2 = (int32_t)(cx + x1) + pad;
+    right->y1 = left->y1 = (int32_t)(cy + y0) - pad;
+    right->y2 = left->y2 = (int32_t)(cy + y1) + pad;
+    left->x1 = (int32_t)(cx - x1) - pad;
+    left->x2 = (int32_t)(cx - x0) + pad;
+}
+
+static bool areas_meet(const lv_area_t *a, const lv_area_t *b)
+{
+    return a->x1 <= b->x2 && b->x1 <= a->x2 && a->y1 <= b->y2 && b->y1 <= a->y2;
+}
+
+static void viz_draw(lv_event_t *e)
+{
+    lv_obj_t *o = lv_event_get_target(e);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t c;
+    lv_obj_get_coords(o, &c);
+    float cx = (c.x1 + c.x2 + 1) / 2.0f, cy = (c.y1 + c.y2 + 1) / 2.0f;
+    lv_draw_line_dsc_t d;
+    lv_draw_line_dsc_init(&d);
+    d.color = lv_color_hex(s_apl_color);
+    d.width = VIZ_W;
+    d.round_start = d.round_end = 1;
+    const lv_area_t *clip = &layer->_clip_area;
+    for (int g = 0; g < VIZ_GROUPS; g++) {
+        lv_area_t ar, al;
+        viz_group_area(o, g, &ar, &al);
+        bool r_in = areas_meet(&ar, clip), l_in = areas_meet(&al, clip);
+        if (!r_in && !l_in) continue;
+        for (int i = g * VIZ_GROUP; i < (g + 1) * VIZ_GROUP; i++) {
+            float r1 = VIZ_R0 + s_viz_len[i] + 0.5f;   /* silent: a dot, not nothing */
+            /* Quiet bands dim, loud ones full. */
+            d.opa = (lv_opa_t)(110 + 145 * s_viz_len[i] / VIZ_LEN);
+            for (int side = 0; side < 2; side++) {
+                if (!(side ? l_in : r_in)) continue;
+                float sx = side ? -s_viz_dx[i] : s_viz_dx[i];
+                d.p1.x = cx + sx * VIZ_R0;
+                d.p1.y = cy + s_viz_dy[i] * VIZ_R0;
+                d.p2.x = cx + sx * r1;
+                d.p2.y = cy + s_viz_dy[i] * r1;
+                lv_draw_line(layer, &d);
+            }
+        }
+    }
+}
+
+static void viz_step(void)
+{
+    uint8_t b[MUSE_NP_BANDS];
+    muse_airplay_bands(b);
+    bool changed[VIZ_GROUPS] = { 0 };
+    for (int i = 0; i < MUSE_NP_BANDS; i++) {
+        uint8_t len = (uint8_t)((b[i] * VIZ_LEN + 127) / 255);
+        if (len != s_viz_len[i]) {
+            s_viz_len[i] = len;
+            changed[i / VIZ_GROUP] = true;
+        }
+    }
+    for (int g = 0; g < VIZ_GROUPS; g++) {
+        if (!changed[g]) continue;
+        lv_area_t ar, al;
+        viz_group_area(s_apl_viz, g, &ar, &al);
+        lv_obj_invalidate_area(s_apl_viz, &ar);
+        lv_obj_invalidate_area(s_apl_viz, &al);
+    }
+}
+
+/* The cover the receiver decoded last, if it's new: kept for the pages. */
+static bool ap_take_art(void)
+{
+    muse_np_art_t a;
+    if (!muse_airplay_art(&a)) return false;
+    if (s_apl_img) {
+        lv_image_set_src(s_apl_img, NULL);
+    }
+    lv_image_cache_drop(&s_ap_art_dsc);
+    heap_caps_free(s_ap_art.px);
+    s_ap_art = a;
+    muse_np_round(&s_ap_art, 20, bui_theme()->background);
+    s_ap_art_dsc = (lv_image_dsc_t){
+        .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565,
+                    .w = (uint32_t)a.w, .h = (uint32_t)a.h, .stride = (uint32_t)a.w * 2 },
+        .data_size = (uint32_t)a.w * a.h * 2,
+        .data = (const uint8_t *)a.px,
+    };
+    return true;
+}
+
+static void apl_show_art(void)
+{
+    bool has = s_ap_art.px != NULL;
+    s_apl_color = has && s_ap_art.tint ? s_ap_art.tint : bui_accent();
+    if (has) {
+        lv_image_set_src(s_apl_img, &s_ap_art_dsc);
+        lv_obj_remove_flag(s_apl_img, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_apl_none, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_apl_img, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(s_apl_none, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_obj_set_style_bg_color(s_apl_play, lv_color_hex(s_apl_color), 0);
+    lv_obj_invalidate(s_apl_viz);
+}
+
+static void apl_show(void)
+{
+    muse_airplay_status_t a;
+    muse_airplay_status(&a);
+    if (a.seq == s_apl_seq) return;
+    s_apl_seq = a.seq;
+    lv_label_set_text(s_apl_title, a.title[0] ? a.title : (a.connected ? "AirPlay" : "Not connected"));
+    lv_label_set_text(s_apl_artist, a.artist[0] ? a.artist : a.album);
+    lv_label_set_text(lv_obj_get_child(s_apl_play, 0), a.playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+}
+
+static void apl_tick(lv_timer_t *t)
+{
+    (void)t;
+    if (!s_apl || muse_ui_dark()) return;
+    if (ap_take_art()) apl_show_art();
+    apl_show();
+    viz_step();
+}
+
+static void on_apl_play(lv_event_t *e) { (void)e; muse_airplay_play_pause(); }
+static void on_apl_skip(lv_event_t *e)
+{
+    if ((intptr_t)lv_event_get_user_data(e) < 0) muse_airplay_prev();
+    else muse_airplay_next();
+}
+
+static void apl_gone(void)
+{
+    if (s_apl_timer) lv_timer_delete(s_apl_timer);
+    s_apl_timer = NULL;
+    s_apl = s_apl_img = s_apl_none = s_apl_title = s_apl_artist = s_apl_play = s_apl_viz = NULL;
+}
+
+static void on_apl_popped(void *arg) { (void)arg; apl_gone(); }
+
+static void ap_player(void)
+{
+    if (s_apl) return;
+    const bui_theme_t *t = bui_theme();
+    lv_obj_t *p = bui_nav_push(lv_obj_get_parent(s_page), "AirPlay", on_apl_popped, NULL);
+    if (!p) return;
+    s_apl = p;
+    viz_setup();
+
+    s_apl_viz = lv_obj_create(p);
+    lv_obj_remove_style_all(s_apl_viz);
+    lv_obj_set_size(s_apl_viz, lv_pct(100), lv_pct(100));
+    lv_obj_remove_flag(s_apl_viz, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_apl_viz, viz_draw, LV_EVENT_DRAW_MAIN, NULL);
+
+    /* The cover, or a plate with a note while there's none. */
+    s_apl_none = lv_obj_create(p);
+    lv_obj_remove_style_all(s_apl_none);
+    lv_obj_set_size(s_apl_none, MUSE_AIRPLAY_ART_PX, MUSE_AIRPLAY_ART_PX);
+    lv_obj_set_style_radius(s_apl_none, 20, 0);
+    lv_obj_set_style_bg_color(s_apl_none, lv_color_hex(t->grouped), 0);
+    lv_obj_set_style_bg_opa(s_apl_none, LV_OPA_COVER, 0);
+    lv_obj_align(s_apl_none, LV_ALIGN_TOP_MID, 0, 96);
+    lv_obj_t *g = lv_image_create(s_apl_none);
+    lv_image_set_src(g, &bui_glyph_music);
+    lv_obj_set_style_image_recolor(g, lv_color_hex(t->secondary_label), 0);
+    lv_obj_set_style_image_recolor_opa(g, LV_OPA_COVER, 0);
+    lv_image_set_scale(g, 384);
+    lv_obj_center(g);
+    s_apl_img = lv_image_create(p);
+    lv_obj_align(s_apl_img, LV_ALIGN_TOP_MID, 0, 96);
+
+    s_apl_title = bui_text(p, BUI_HEADLINE, t->label, "");
+    lv_label_set_long_mode(s_apl_title, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
+    lv_obj_set_width(s_apl_title, 260);
+    lv_obj_set_style_text_align(s_apl_title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_apl_title, LV_ALIGN_TOP_MID, 0, 288);
+    s_apl_artist = bui_text(p, BUI_FOOTNOTE, t->secondary_label, "");
+    lv_label_set_long_mode(s_apl_artist, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_width(s_apl_artist, 240);
+    lv_obj_set_style_text_align(s_apl_artist, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_apl_artist, LV_ALIGN_TOP_MID, 0, 316);
+
+    s_apl_play = bui_round_button(p, LV_SYMBOL_PLAY, 68, bui_accent(), t->background, on_apl_play, NULL);
+    lv_obj_align(s_apl_play, LV_ALIGN_TOP_MID, 0, 344);
+    lv_obj_align(bui_round_button(p, LV_SYMBOL_PREV, 52, t->grouped, t->label, on_apl_skip, (void *)-1),
+                 LV_ALIGN_TOP_MID, -80, 352);
+    lv_obj_align(bui_round_button(p, LV_SYMBOL_NEXT, 52, t->grouped, t->label, on_apl_skip, (void *)1),
+                 LV_ALIGN_TOP_MID, 80, 352);
+
+    ap_take_art();
+    apl_show_art();
+    s_apl_seq = UINT32_MAX;
+    apl_show();
+    s_apl_timer = lv_timer_create(apl_tick, VIZ_FRAME_MS, NULL);
+}
+
+static void on_ap_open(lv_event_t *e) { (void)e; ap_player(); }
 
 static void ap_show(void)
 {
     if (!s_ap_lbl) return;
+    if (!s_apl) ap_take_art();   /* ready for when its page opens */
     muse_airplay_status_t a;
     muse_airplay_status(&a);
+    /* Something started playing: its page comes up, once a connection (it
+     * stays closed if it's closed), unless the card's player is up. */
+    if (!a.connected) s_ap_opened = false;
+    if (a.playing && !s_ap_opened && !s_apl && !s_mus_ring) ap_player();
+    if (a.playing) s_ap_opened = true;
     uint32_t seq = a.seq ^ (a.running << 30) ^ ((uint32_t)muse_airplay_wanted() << 31);
     if (seq == s_ap_seq) return;
     s_ap_seq = seq;
@@ -528,6 +792,8 @@ static void ap_show(void)
         snprintf(t, sizeof(t), "Choose \"Buddy\" in AirPlay on your iPhone or Mac.");
     }
     lv_label_set_text(s_ap_lbl, t);
+    if (a.connected) lv_obj_remove_flag(s_ap_row, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(s_ap_row, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void on_airplay(lv_event_t *e)
@@ -546,6 +812,9 @@ static void mus_build(lv_obj_t *page)
     s_ap_lbl = bui_text(list, BUI_FOOTNOTE, bui_theme()->secondary_label, "");
     lv_obj_set_width(s_ap_lbl, lv_pct(100));
     lv_obj_set_style_text_align(s_ap_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    s_ap_row = bui_row(list, LV_SYMBOL_AUDIO, "Now Playing", NULL, on_ap_open, NULL);
+    lv_obj_add_flag(s_ap_row, LV_OBJ_FLAG_HIDDEN);
+    s_ap_opened = false;
     s_ap_seq = UINT32_MAX;
     ap_show();
     if (!card_ready(list)) {
@@ -568,8 +837,12 @@ static void mus_build(lv_obj_t *page)
 
 static void mus_close(void)
 {
-    s_ap_lbl = NULL;
+    s_ap_lbl = s_ap_row = NULL;
+    apl_gone();
     muse_airplay_app(false);   /* AirPlay only while Music is open */
+    lv_image_cache_drop(&s_ap_art_dsc);
+    heap_caps_free(s_ap_art.px);   /* the pages that showed it are gone */
+    memset(&s_ap_art, 0, sizeof(s_ap_art));
 }
 
 static void mus_tick(void)

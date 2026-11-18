@@ -1607,14 +1607,18 @@ static void handle_set_parameter(int socket, rtsp_conn_t *conn,
       parse_dmap_metadata(body, body_len, &event_data.metadata, 0);
       has_metadata = true;
     }
+  } else if (strstr(req->content_type, "image/none")) {
+#ifdef CONFIG_ENABLE_AIRPLAY_ARTWORK
+    airplay_buddy_artwork(NULL, 0, false);   // this track has no cover
+#endif
   } else if (strstr(req->content_type, "image/jpeg") ||
              strstr(req->content_type, "image/png")) {
 #ifdef CONFIG_ENABLE_AIRPLAY_ARTWORK
-    // Artwork - log and flag in metadata
+    // Artwork: to the host (Buddy), which decodes what it can show.
     ESP_LOGI(TAG, "Received artwork: %s (%zu bytes)", req->content_type,
              body_len);
-    event_data.metadata.has_artwork = true;
-    has_metadata = true;
+    airplay_buddy_artwork(body, body ? body_len : 0,
+                          strstr(req->content_type, "image/png") != NULL);
 #else
     // Artwork reception disabled — ignore it.  The md txt record already asks
     // senders not to transmit cover art, but some send it regardless.

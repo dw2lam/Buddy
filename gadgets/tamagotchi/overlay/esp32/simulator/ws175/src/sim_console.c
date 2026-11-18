@@ -265,6 +265,7 @@ static const char HELP[] =
     "  sim.baud=RATE  sim.replay=FILE  sim.replayspeed=M/S (0: a point a second)  sim.replayrate=PTS/S\n"
     "  sim.replayloop=0|1  sim.replayseek=N\n"
     "  sim.agent=0|1  sim.reply=TEXT  sim.replydelay=MS\n"
+    "  sim.airplay=play|pause|stop|art:PATH.jpg|noart (Music open, AirPlay on)\n"
     "  sim.calibrate=INT_KB,PSRAM_KB  sim.largest=BYTES\n"
     "  sim.power=on (after a power-off)  sim.scale=1|actual|2  sim.panel  sim.winshot=PATH.png\n";
 
@@ -434,6 +435,8 @@ bool sim_command(const char *raw)
         g_sim.gps_replay_pos = atoi(v);
     } else if (!strcmp(k, "replydelay")) {
         g_sim.agent_delay_ms = atoi(v);
+    } else if (!strcmp(k, "airplay")) {
+        sim_airplay_cmd(v);
     } else if (!strcmp(k, "agent")) {
         g_sim.agent_online = on(v);
     } else if (!strcmp(k, "reply")) {

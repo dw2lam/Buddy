@@ -37,6 +37,13 @@
 
 #define CONFIG_MUSE_SIM 1
 
+/* Live voice calls need Muse's VM and its call protocol, which aren't
+ * simulated: the simulator's talk button sends notes, as without calls. */
+#undef CONFIG_MUSE_REALTIME_VOICE
+#undef CONFIG_MUSE_REALTIME_VOICE_APP_ID
+#undef CONFIG_MUSE_REALTIME_VOICE_IDLE_S
+#undef CONFIG_MUSE_REALTIME_VOICE_MAX_S
+
 /* As the board build sets them for LVGL and everything that includes it
  * (components/muse/CMakeLists.txt): a failed LVGL assert aborts. */
 #ifndef LV_ASSERT_HANDLER

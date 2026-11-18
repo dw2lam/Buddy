@@ -39,6 +39,10 @@ typedef struct {
   airplay_sink_t sink;
   /* Called on the receiver's tasks; copy what you need and return. */
   void (*on_event)(airplay_event_t event, const airplay_track_t *track);
+  /* The cover of what's playing, as the sender sent it (JPEG, or PNG when
+   * png), on the receiver's RTSP task; len 0 means there's none. The data is
+   * gone once this returns. Needs CONFIG_ENABLE_AIRPLAY_ARTWORK; may be NULL. */
+  void (*on_artwork)(const uint8_t *data, size_t len, bool png);
 } airplay_config_t;
 
 /* On a task whose stack is in internal RAM: loads or makes the pairing keys

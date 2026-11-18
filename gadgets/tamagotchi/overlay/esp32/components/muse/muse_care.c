@@ -18,6 +18,7 @@
 
 #include "buddy_ui.h"
 #include "esp_timer.h"
+#include "muse_settings.h"
 #include "muse_state.h"
 #include "muse_ui.h"
 
@@ -31,6 +32,8 @@
 #define PILL_W 168
 #define PILL_H 38
 #define PILL_Y 30
+#define NAME_W 180
+#define NAME_Y 396            /* its top: under Muse, between Clean and Play */
 
 enum { A_FEED, A_WATER, A_PLAY, A_CLEAN, A_MEDICINE, A_LIGHTS, A_COUNT };
 
@@ -48,7 +51,7 @@ static const struct {
     [A_LIGHTS] = { "", &bui_glyph_moon, 0xbf5af2, 228 },
 };
 
-static lv_obj_t *s_layer, *s_btn[A_COUNT], *s_ring[A_COUNT], *s_icon[A_COUNT], *s_pill, *s_love, *s_state;
+static lv_obj_t *s_layer, *s_btn[A_COUNT], *s_ring[A_COUNT], *s_icon[A_COUNT], *s_pill, *s_love, *s_state, *s_name;
 static int s_cx, s_cy;
 static float s_p;              /* 0 hidden .. 1 open */
 static bool s_open;
@@ -71,6 +74,18 @@ static void place(float p)
     float t = p < 0 ? 0 : p > 1 ? 1 : p;
     lv_obj_set_style_opa(s_pill, (lv_opa_t)(t * 255), 0);
     lv_obj_set_y(s_pill, PILL_Y - (int)((1 - t) * 18));
+    /* Its name comes up from below as the pill comes down. */
+    lv_obj_set_style_opa(s_name, (lv_opa_t)(t * 255), 0);
+    lv_obj_set_y(s_name, NAME_Y + (int)((1 - t) * 18));
+}
+
+/* The name given in Settings, or none. */
+static void show_name(void)
+{
+    const char *name = muse_settings_pet_name();
+    if (strcmp(lv_label_get_text(s_name), name)) lv_label_set_text(s_name, name);
+    if (name[0]) lv_obj_remove_flag(s_name, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(s_name, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void anim_cb(void *obj, int32_t v)
@@ -109,6 +124,7 @@ void muse_care_open(void)
     s_said_until = 0;
     lv_obj_remove_flag(s_layer, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s_layer);
+    show_name();
     muse_ui_set_swipe_enabled(false);   /* a swipe right is ours now: it closes */
     muse_care_tick();
     slide(true);
@@ -258,6 +274,15 @@ void muse_care_build(lv_obj_t *face)
     lv_obj_align(s_love, LV_ALIGN_BOTTOM_LEFT, 0, 0);
     lv_obj_set_style_bg_color(s_love, lv_color_hex(0xff375f), 0);
     lv_obj_set_style_bg_opa(s_love, LV_OPA_COVER, 0);
+
+    s_name = bui_text(s_layer, BUI_HEADLINE, 0xffffff, "");
+    lv_obj_add_flag(s_name, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_remove_flag(s_name, LV_OBJ_FLAG_CLICKABLE);
+    lv_label_set_long_mode(s_name, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_width(s_name, NAME_W);
+    lv_obj_set_style_text_align(s_name, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_x(s_name, s_cx - NAME_W / 2);
+    show_name();
     place(0);
 }
 

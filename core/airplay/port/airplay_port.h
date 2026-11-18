@@ -18,3 +18,9 @@
 #define xTaskCreatePinnedToCore(fn, name, depth, arg, prio, handle, core) \
   xTaskCreatePinnedToCoreWithCaps(fn, name, depth, arg, prio, handle, core, AIRPLAY_STACK_CAPS)
 #define vTaskDelete(task) vTaskDeleteWithCaps(task)
+
+/* Cover art from SET_PARAMETER, to the host's on_artwork (airplay_buddy.c). */
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+void airplay_buddy_artwork(const uint8_t *data, size_t len, bool png);

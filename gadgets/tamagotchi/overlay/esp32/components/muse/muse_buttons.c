@@ -32,7 +32,8 @@
 #include "muse_face_edit.h"
 
 static const char *const NAMES[] = { "home", "apps", "record" };
-static const int PINS[] = { BUDDY_BUTTON_GPIO_A, 43, 44 };
+/* A, B, C on the case, left to right from the front; each switches to 3V3. */
+static const int PINS[] = { BUDDY_BUTTON_GPIO_A, BUDDY_BUTTON_GPIO_B, BUDDY_BUTTON_GPIO_C };
 #define COUNT 3
 
 static muse_gpio_button_t s_btn[COUNT];
@@ -79,7 +80,7 @@ static void button_task(void *arg)
 void muse_buttons_start(void)
 {
     for (int i = 0; i < COUNT; i++) {
-        muse_gpio_button_init(&s_btn[i], (gpio_num_t)PINS[i]);
+        muse_gpio_button_init_high(&s_btn[i], (gpio_num_t)PINS[i]);   /* pressed: high */
     }
     xTaskCreateWithCaps(button_task, "muse_btn", 3072, NULL, 3, NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 }
