@@ -104,6 +104,16 @@ static void torch_on(void)
     muse_ui_brightness_override(100);
 }
 
+/* The torch on, or off if it's on (Settings › Buttons can map it). */
+void muse_quick_torch(void)
+{
+    if (s_torch) {
+        on_torch_tap(NULL);
+    } else {
+        torch_on();
+    }
+}
+
 static void on_switch(lv_event_t *e)
 {
     switch ((q_t)(intptr_t)lv_event_get_user_data(e)) {

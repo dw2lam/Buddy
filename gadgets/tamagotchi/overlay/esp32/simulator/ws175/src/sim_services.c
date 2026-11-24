@@ -62,6 +62,87 @@ static uint32_t s_scan_gen;
 static muse_wifi_ap_t s_results[SIM_MAX_APS];
 static int s_nresults;
 static int64_t s_next_try;
+static bool s_chosen;   /* the first saved network was just chosen: join it even if it doesn't auto-join */
+
+/* Each network's options (muse_wifi_set_options), by name, in wifi_opts.txt. */
+static muse_wifi_saved_t s_opts[MUSE_WIFI_SAVED_MAX];
+static int s_nopts;
+
+static void opts_path(char *out, size_t cap)
+{
+    snprintf(out, cap, "%s/wifi_opts.txt", g_sim.state_dir);
+}
+
+static void opts_save(void)
+{
+    char p[1100];
+    opts_path(p, sizeof(p));
+    FILE *f = fopen(p, "w");
+    if (!f) return;
+    for (int i = 0; i < s_nopts; i++) {
+        const muse_wifi_saved_t *o = &s_opts[i];
+        fprintf(f, "%d\t%d\t%s\t%s\t%s\t%s\t%s\n", o->auto_join, o->manual_ip, o->ip[0] ? o->ip : "-",
+                o->mask[0] ? o->mask : "-", o->gw[0] ? o->gw : "-", o->dns[0] ? o->dns : "-", o->ssid);
+    }
+    fclose(f);
+}
+
+static void field(char *dst, size_t cap, const char *src)
+{
+    snprintf(dst, cap, "%s", strcmp(src, "-") ? src : "");
+}
+
+static void opts_load(void)
+{
+    char p[1100], line[200];
+    opts_path(p, sizeof(p));
+    FILE *f = fopen(p, "r");
+    if (!f) return;
+    while (s_nopts < MUSE_WIFI_SAVED_MAX && fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = '\0';
+        char *t[7];
+        int n = 0;
+        for (char *tok = strtok(line, "\t"); tok && n < 7; tok = strtok(NULL, n == 5 ? "" : "\t")) t[n++] = tok;
+        if (n < 7) continue;
+        muse_wifi_saved_t *o = &s_opts[s_nopts++];
+        memset(o, 0, sizeof(*o));
+        o->auto_join = atoi(t[0]);
+        o->manual_ip = atoi(t[1]);
+        field(o->ip, sizeof(o->ip), t[2]);
+        field(o->mask, sizeof(o->mask), t[3]);
+        field(o->gw, sizeof(o->gw), t[4]);
+        field(o->dns, sizeof(o->dns), t[5]);
+        snprintf(o->ssid, sizeof(o->ssid), "%s", t[6]);
+    }
+    fclose(f);
+}
+
+/* With s_wlock held. */
+static void opts_get_locked(const char *ssid, muse_wifi_saved_t *out)
+{
+    for (int i = 0; i < s_nopts; i++) {
+        if (!strcmp(s_opts[i].ssid, ssid)) {
+            bool hidden = out->hidden;
+            *out = s_opts[i];
+            out->hidden = hidden;
+            return;
+        }
+    }
+    out->auto_join = true;
+    out->manual_ip = false;
+    out->ip[0] = out->mask[0] = out->gw[0] = out->dns[0] = '\0';
+}
+
+static void opts_drop_locked(const char *ssid)
+{
+    for (int i = 0; i < s_nopts; i++) {
+        if (!ssid[0] || !strcmp(s_opts[i].ssid, ssid)) {
+            memmove(&s_opts[i], &s_opts[i + 1], (size_t)(s_nopts - i - 1) * sizeof(s_opts[0]));
+            s_nopts--;
+            i--;
+        }
+    }
+}
 
 static void saved_path(char *out, size_t cap)
 {
@@ -171,8 +252,13 @@ static void *keeper(void *arg)
             pthread_mutex_lock(&s_wlock);
             sim_lock();
             for (int i = 0; i < s_nsaved && !found; i++) {
+                muse_wifi_saved_t o = { 0 };
+                opts_get_locked(s_saved[i].ssid, &o);
+                /* One set not to join by itself only joins when just chosen. */
+                if (!o.auto_join && !(i == 0 && s_chosen)) continue;
                 if (!s_saved[i].forgotten && in_range(s_saved[i].ssid)) found = s_saved[i].ssid;
             }
+            s_chosen = false;
             if (found) {
                 snprintf(s_joined, sizeof(s_joined), "%s", found);
                 s_rssi = in_range(found)->rssi;
@@ -207,6 +293,7 @@ static void *keeper(void *arg)
 void sim_wifi_init(void)
 {
     load_list();
+    opts_load();
     pthread_t th;
     pthread_create(&th, NULL, keeper, NULL);
     pthread_detach(th);
@@ -219,6 +306,7 @@ bool muse_wifi_connected(void) { return s_connected; }
 void muse_wifi_status(muse_wifi_status_t *out)
 {
     memset(out, 0, sizeof(*out));
+    snprintf(out->mac, sizeof(out->mac), "02:00:5E:10:00:42");   /* made up */
     pthread_mutex_lock(&s_wlock);
     for (int i = 0; i < s_nsaved && !out->ssid[0]; i++) {
         if (!s_saved[i].forgotten) snprintf(out->ssid, sizeof(out->ssid), "%s", s_saved[i].ssid);
@@ -228,7 +316,30 @@ void muse_wifi_status(muse_wifi_status_t *out)
         out->state = MUSE_WIFI_CONNECTED;
         snprintf(out->ssid, sizeof(out->ssid), "%s", s_joined);
         snprintf(out->ip, sizeof(out->ip), "192.168.1.42");
+        snprintf(out->mask, sizeof(out->mask), "255.255.255.0");
+        snprintf(out->gw, sizeof(out->gw), "192.168.1.1");
+        snprintf(out->dns, sizeof(out->dns), "192.168.1.1");
         out->rssi = s_rssi;
+        pthread_mutex_lock(&s_wlock);
+        muse_wifi_saved_t o = { 0 };
+        opts_get_locked(s_joined, &o);
+        pthread_mutex_unlock(&s_wlock);
+        if (o.manual_ip && o.ip[0] && o.mask[0]) {
+            out->manual_ip = true;
+            snprintf(out->ip, sizeof(out->ip), "%s", o.ip);
+            snprintf(out->mask, sizeof(out->mask), "%s", o.mask);
+            snprintf(out->gw, sizeof(out->gw), "%s", o.gw);
+            snprintf(out->dns, sizeof(out->dns), "%s", o.dns[0] ? o.dns : o.gw);
+        }
+        sim_lock();
+        const sim_ap_t *ap = in_range(s_joined);
+        if (ap) {
+            out->channel = ap->channel;
+            snprintf(out->bssid, sizeof(out->bssid), "%02X:%02X:%02X:%02X:%02X:%02X", ap->bssid[0], ap->bssid[1],
+                     ap->bssid[2], ap->bssid[3], ap->bssid[4], ap->bssid[5]);
+            snprintf(out->security, sizeof(out->security), "%s", ap->secure ? "WPA2" : "Open");
+        }
+        sim_unlock();
     } else if (!muse_settings_wifi_on()) {
         out->state = MUSE_WIFI_OFF;
     } else if (!out->ssid[0]) {
@@ -338,6 +449,7 @@ int muse_wifi_saved(muse_wifi_saved_t *out, int max)
         if (s_saved[i].forgotten) continue;
         snprintf(out[n].ssid, sizeof(out[n].ssid), "%s", s_saved[i].ssid);
         out[n].hidden = s_saved[i].hidden;
+        opts_get_locked(s_saved[i].ssid, &out[n]);
         n++;
     }
     pthread_mutex_unlock(&s_wlock);
@@ -351,9 +463,38 @@ void muse_wifi_forget(const char *ssid)
         if (!ssid || !ssid[0] || !strcmp(s_saved[i].ssid, ssid)) s_saved[i].forgotten = true;
     }
     if (s_connected && (!ssid || !ssid[0] || !strcmp(ssid, s_joined))) s_connected = false;
+    opts_drop_locked(ssid ? ssid : "");
+    opts_save();
     save_list();
     pthread_mutex_unlock(&s_wlock);
     kick();
+}
+
+void muse_wifi_set_options(const muse_wifi_saved_t *in)
+{
+    if (!in || !in->ssid[0]) return;
+    pthread_mutex_lock(&s_wlock);
+    opts_drop_locked(in->ssid);
+    if (s_nopts < MUSE_WIFI_SAVED_MAX) s_opts[s_nopts++] = *in;
+    opts_save();
+    pthread_mutex_unlock(&s_wlock);
+    ESP_LOGI(TAG, "wifi: %s %s, %s", in->ssid, in->auto_join ? "auto-joins" : "joins when chosen",
+             in->manual_ip ? in->ip : "DHCP");
+}
+
+void muse_wifi_join_saved(const char *ssid)
+{
+    char pass[MUSE_PASS_MAX + 1] = "";
+    bool have = false;
+    pthread_mutex_lock(&s_wlock);
+    for (int i = 0; i < s_nsaved; i++) {
+        if (!s_saved[i].forgotten && !strcmp(s_saved[i].ssid, ssid)) {
+            snprintf(pass, sizeof(pass), "%s", s_saved[i].pass);
+            have = true;
+        }
+    }
+    pthread_mutex_unlock(&s_wlock);
+    if (have) muse_link_wifi_set(ssid, pass);
 }
 
 /* ======================= Link ======================= */
@@ -436,6 +577,7 @@ bool muse_link_wifi_set(const char *ssid, const char *pass)
         snprintf(s_saved[0].pass, sizeof(s_saved[0].pass), "%s", pass ? pass : "");
         s_saved[0].hidden = hidden;
         if (s_connected && strcmp(s_joined, ssid)) s_connected = false;   /* rejoin the chosen one */
+        s_chosen = true;
     }
     save_list();
     pthread_mutex_unlock(&s_wlock);

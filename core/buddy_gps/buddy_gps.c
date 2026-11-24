@@ -1,5 +1,6 @@
 #include "buddy_gps.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "driver/uart.h"
@@ -25,6 +26,10 @@ static buddy_nmea_t s_parser;
 static buddy_gps_fix_t s_work;
 static int s_baud;
 static bool s_started;   /* the UART is ours: only then is anything sent */
+static volatile int64_t s_echo_until;   /* buddy_gps_echo: raw sentences to the console until then */
+/* buddy_gps_set_led: the module's time-pulse light. -1 leaves the module's own (blinks once it has the time). */
+static volatile int s_led_period = -1, s_led_on;
+static volatile bool s_led_dirty;
 
 static void take(const uint8_t *buf, int n)
 {
@@ -55,6 +60,9 @@ void buddy_gps_inject(const char *nmea)
     take((const uint8_t *)nmea, (int)strlen(nmea));
 }
 
+static void ubx_valset(const uint32_t *keys, const uint32_t *vals, const uint8_t *sizes, int n);
+static void apply_led(void);
+
 static void gps_task(void *arg)
 {
     (void)arg;
@@ -65,7 +73,20 @@ static void gps_task(void *arg)
     int64_t tried = esp_timer_get_time();
     for (;;) {
         int n = uart_read_bytes(s_cfg.uart, buf, sizeof(buf), pdMS_TO_TICKS(200));
+        if (n > 0 && s_echo_until && esp_timer_get_time() < s_echo_until) {
+            fwrite(buf, 1, (size_t)n, stdout);
+            fflush(stdout);
+        }
         take(buf, n);
+        /* The light's setting lives in the module's RAM, which a power cycle
+         * clears (on battery it may lose power): send it again now and then. */
+        static int64_t led_sent;
+        int64_t now = esp_timer_get_time();
+        if (s_heard && s_led_period >= 0 && s_cfg.tx_gpio >= 0 && (s_led_dirty || now - led_sent > 30000000)) {
+            s_led_dirty = false;
+            led_sent = now;
+            apply_led();
+        }
         if (!s_cfg.baud && !s_heard && esp_timer_get_time() - tried > 2500000) {
             rate = (rate + 1) % (int)(sizeof(RATES) / sizeof(RATES[0]));
             s_baud = RATES[rate];
@@ -103,6 +124,11 @@ esp_err_t buddy_gps_start(const buddy_gps_config_t *config)
     return ESP_OK;
 }
 
+void buddy_gps_echo(int seconds)
+{
+    s_echo_until = seconds > 0 ? esp_timer_get_time() + (int64_t)seconds * 1000000 : 0;
+}
+
 void buddy_gps_status(buddy_gps_status_t *out)
 {
     int64_t now = esp_timer_get_time();
@@ -137,6 +163,49 @@ static void ubx_valset(const uint32_t *keys, const uint32_t *vals, const uint8_t
     m[6 + len] = a;
     m[7 + len] = b;
     uart_write_bytes(s_cfg.uart, m, 8 + len);
+}
+
+/* CFG-TP (u-blox M10) keys for TIMEPULSE, which the BE-220's blue light is on. */
+#define TP_PULSE_DEF 0x20050023u      /* E1: 0 = period */
+#define TP_LENGTH_DEF 0x20050030u     /* E1: 1 = length in us */
+#define TP_PERIOD 0x40050002u         /* U4 us, before the time is known */
+#define TP_PERIOD_LOCK 0x40050003u    /* U4 us, once it is */
+#define TP_LEN 0x40050004u            /* U4 us */
+#define TP_LEN_LOCK 0x40050005u       /* U4 us */
+#define TP_ENA 0x10050007u            /* L */
+
+static void apply_led(void)
+{
+    int period = s_led_period, on = s_led_on;
+    if (on <= 0) {
+        const uint32_t keys[] = { TP_ENA };
+        const uint32_t vals[] = { 0 };
+        const uint8_t sizes[] = { 1 };
+        ubx_valset(keys, vals, sizes, 1);
+        return;
+    }
+    if (period < 2) period = 1000;
+    uint32_t p_us = (uint32_t)period * 1000u;
+    uint32_t len_us = on >= period ? p_us - 1000u : (uint32_t)on * 1000u;   /* "solid": off 1 ms a period */
+    /* The same pulse whether or not the module knows the time yet. */
+    const uint32_t keys[] = { TP_ENA, TP_PULSE_DEF, TP_LENGTH_DEF, TP_PERIOD, TP_PERIOD_LOCK, TP_LEN, TP_LEN_LOCK };
+    const uint32_t vals[] = { 1, 0, 1, p_us, p_us, len_us, len_us };
+    const uint8_t sizes[] = { 1, 1, 1, 4, 4, 4, 4 };
+    ubx_valset(keys, vals, sizes, 7);
+}
+
+void buddy_gps_valset(uint32_t key, uint32_t value, int size)
+{
+    if (!s_started || s_cfg.tx_gpio < 0) return;
+    const uint8_t sz = (uint8_t)(size == 2 || size == 4 ? size : 1);
+    ubx_valset(&key, &value, &sz, 1);
+}
+
+void buddy_gps_set_led(int period_ms, int on_ms)
+{
+    s_led_period = period_ms < 0 ? 0 : period_ms;
+    s_led_on = on_ms;
+    s_led_dirty = true;   /* the GPS task sends it (it owns the UART) */
 }
 
 int buddy_gps_set_rate(int hz)

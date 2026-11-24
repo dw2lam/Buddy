@@ -20,6 +20,8 @@
 #include "buddy_ui.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include <stdio.h>
 #include "muse_chat.h"
 #include "muse_input.h"
 #include "muse_qwerty.h"
@@ -35,6 +37,7 @@
 #define SCROLL_H 262
 #define ROUND 68
 
+static lv_obj_t *s_title;
 static lv_obj_t *s_card, *s_scroll, *s_text, *s_sheet, *s_ta, *s_actions, *s_answer, *s_mic;
 static bool s_talking;   /* the card's mic is held */
 static uint32_t s_seen;
@@ -119,22 +122,39 @@ static void open_card(void)
     lv_anim_start(&a);
 }
 
+#define REC_RED 0xff453a
+static int64_t s_rec_start_us;   /* when the card's mic started recording */
+static int s_rec_shown = -1;     /* seconds shown */
+
+static void stop_talking(void)
+{
+    s_talking = false;
+    muse_input_talk_now(false);
+    lv_obj_set_style_bg_color(s_mic, lv_color_hex(bui_accent()), 0);
+    lv_obj_set_style_text_color(s_text, lv_color_white(), 0);
+    hide_card();   /* the face shows Muse thinking; its reply comes back here */
+}
+
+/* Tap to start recording, tap again to send; or hold, and let go to send. */
 static void on_mic(lv_event_t *e)
 {
     lv_event_code_t c = lv_event_get_code(e);
     if (c == LV_EVENT_PRESSED) {
+        if (s_talking) {
+            stop_talking();
+            return;
+        }
         s_talking = true;
-        lv_label_set_text(s_text, "Keep holding to talk...");
+        s_rec_start_us = esp_timer_get_time();
+        s_rec_shown = -1;
+        lv_obj_set_style_bg_color(s_mic, lv_color_hex(REC_RED), 0);
         lv_obj_set_style_text_align(s_text, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_color(s_text, lv_color_hex(bui_accent()), 0);
-        place_text();
-        muse_input_touch_talk(true);
+        lv_obj_set_style_text_color(s_text, lv_color_hex(REC_RED), 0);
+        lv_obj_set_style_text_font(s_text, bui_font(BUI_TITLE), 0);
+        muse_input_talk_now(true);
     } else if (c == LV_EVENT_RELEASED || c == LV_EVENT_PRESS_LOST) {
-        if (!s_talking) return;
-        s_talking = false;
-        muse_input_touch_talk(false);
-        lv_obj_set_style_text_color(s_text, lv_color_white(), 0);
-        hide_card();   /* the face shows the turn; its reply comes back here */
+        /* Held a while: push to talk, so letting go sends. */
+        if (s_talking && esp_timer_get_time() - s_rec_start_us > 800000) stop_talking();
     }
 }
 
@@ -167,9 +187,9 @@ void muse_reply_build(lv_obj_t *face)
     lv_obj_set_style_bg_color(s_card, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(s_card, LV_OPA_COVER, 0);
 
-    lv_obj_t *title = bui_text(s_card, BUI_FOOTNOTE, bui_accent(), "MUSE");
-    lv_obj_set_style_text_letter_space(title, 2, 0);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 40);
+    s_title = bui_text(s_card, BUI_FOOTNOTE, bui_accent(), "MUSE");
+    lv_obj_set_style_text_letter_space(s_title, 2, 0);
+    lv_obj_align(s_title, LV_ALIGN_TOP_MID, 0, 40);
 
     s_scroll = lv_obj_create(s_card);
     lv_obj_remove_style_all(s_scroll);
@@ -206,13 +226,34 @@ void muse_reply_tick(void)
 {
     if (!s_card) return;
     muse_mode_t mode = muse_state_mode(NULL);
-    bool shown = !lv_obj_has_flag(s_card, LV_OBJ_FLAG_HIDDEN);
-    if (shown && !s_talking && (mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_THINKING || mode == MUSE_MODE_SPEAKING)) {
-        hide_card();   /* a new turn: it captions itself */
+    if (s_talking) {
+        int secs = (int)((esp_timer_get_time() - s_rec_start_us) / 1000000);
+        if (secs != s_rec_shown) {
+            s_rec_shown = secs;
+            char b[64];
+            snprintf(b, sizeof(b), LV_SYMBOL_STOP "  Recording %d:%02d\nTap the mic to send", secs / 60, secs % 60);
+            lv_label_set_text(s_text, b);
+            place_text();
+        }
+        if (secs >= 60) stop_talking();   /* a voice note's limit */
         return;
     }
+    bool shown = !lv_obj_has_flag(s_card, LV_OBJ_FLAG_HIDDEN);
+    /* One view for a reply: the card opens as Muse starts to speak it and
+     * stays (Reply, Clear) after; only a new turn takes it down. */
+    if (shown && (mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_THINKING)) {
+        hide_card();   /* a new turn: the face shows it */
+        return;
+    }
+    if (shown) {
+        bool speaking = mode == MUSE_MODE_SPEAKING;
+        const char *t = speaking ? "SPEAKING" : "MUSE";
+        if (strcmp(lv_label_get_text(s_title), t)) lv_label_set_text(s_title, t);
+        bool acts = lv_obj_has_flag(s_actions, LV_OBJ_FLAG_HIDDEN) && lv_obj_has_flag(s_answer, LV_OBJ_FLAG_HIDDEN);
+        if (!speaking && acts) show_actions(false);
+    }
     uint32_t v = muse_hatch_last_reply(NULL, 0);
-    if (v == s_seen || mode != MUSE_MODE_IDLE) return;
+    if (v == s_seen || (mode != MUSE_MODE_IDLE && mode != MUSE_MODE_SPEAKING)) return;
     s_seen = v;
     if (!s_buf) s_buf = heap_caps_malloc(REPLY_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_buf) return;
@@ -225,6 +266,10 @@ void muse_reply_tick(void)
     lv_obj_set_style_text_color(s_text, lv_color_white(), 0);
     place_text();
     open_card();
+    if (mode == MUSE_MODE_SPEAKING) {
+        lv_obj_add_flag(s_actions, LV_OBJ_FLAG_HIDDEN);   /* Reply and Clear once it's done */
+        lv_label_set_text(s_title, "SPEAKING");
+    }
 }
 
 /* ---- the keyboard ---- */

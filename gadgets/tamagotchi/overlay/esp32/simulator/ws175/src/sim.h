@@ -45,6 +45,7 @@ typedef struct {
     /* ---- buttons ---- */
     volatile bool boot_held;       /* BOOT (GPIO0): talk */
     volatile bool pwr_held;        /* PWR, through the PMU's key latch */
+    volatile bool case_held[3];    /* the case's A, B, C (header IO16/17/18) */
 
     /* ---- QMI8658 ---- */
     volatile float tilt_x_deg, tilt_y_deg;   /* the panel's tilt sliders */
@@ -149,6 +150,10 @@ void sim_display_start_lvgl(void);
 /* Touch (CST9217, single finger) from the window, and a two-finger pinch. */
 void sim_touch_set(bool down, int x, int y);
 void sim_touch_pinch(bool active, float scale);
+/* The Mac keyboard into the text field on screen, if there is one. */
+enum { SIM_KEY_TEXT, SIM_KEY_BACKSPACE, SIM_KEY_DELETE, SIM_KEY_LEFT, SIM_KEY_RIGHT, SIM_KEY_RETURN };
+bool sim_text_field_open(void);
+bool sim_text_key(int key, const char *utf8);   /* true if a field took it */
 
 /* ---- console (sim_console.c) ---- */
 void sim_console_start(void);
@@ -172,6 +177,8 @@ const char *sim_wifi_state_name(void);
 /* ---- board (sim_board175.c) ---- */
 void sim_board_power_key(bool down);
 void sim_board_boot_key(bool down);
+/* The case's buttons A, B, C (0..2): switching to 3V3, so pressed reads high. */
+void sim_board_case_button(int i, bool down);
 void sim_board_sleep_ms(int ms);
 
 /* ---- front end (sim_main.m / sim_panel.m) ---- */

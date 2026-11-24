@@ -834,7 +834,8 @@ void muse_map_build(lv_obj_t *page)
     s_direct = s_pressed = false;
     s_zoom_dz = 0;
     s_pinch = 0;
-    bool ok = pick_pack(s_night);
+    const bool pack = pick_pack(s_night);
+    bool ok = pack;
     for (int i = 0; ok && i < SLOTS; i++) {
         slot_t *sl = &s_slot[i];
         if (!sl->px) sl->px = heap_caps_malloc(TILE * TILE * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -851,7 +852,7 @@ void muse_map_build(lv_obj_t *page)
     lv_obj_set_style_bg_color(page, lv_color_hex(s_night ? 0x1c2028 : 0xf2efe9), 0);
     lv_obj_set_style_bg_opa(page, LV_OPA_COVER, 0);
     if (!ok) {
-        s_hint = bui_text(page, BUI_SUBHEADLINE, t->secondary_label, "No maps on the card");
+        s_hint = bui_text(page, BUI_SUBHEADLINE, t->secondary_label, pack ? "Not enough memory for the map" : "No maps on the card");
         lv_obj_center(s_hint);
         return;
     }

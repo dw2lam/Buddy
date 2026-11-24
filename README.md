@@ -14,6 +14,7 @@ base/       Exact upstream Muse firmware, never edited (see base/BASE.md)
 firmware/   Prebuilt base image
 gadgets/
   tamagotchi/    This gadget: base.patch and overlay/ on top of base
+simulator/  Run the gadget's firmware on a Mac, in a window drawn like the case
 scripts/    Set up, build, flash, save
 ```
 
@@ -28,6 +29,47 @@ scripts/flash.sh tamagotchi
 `build.sh` assembles `.work/tamagotchi` from `base/`, the gadget's patch and overlay.
 Edit there, then run `scripts/save.py tamagotchi` to record the changes. `.work/`
 isn't committed, and `assemble.sh` overwrites it, so save before rebuilding.
+
+## Simulator
+
+```sh
+simulator/run.sh              # the gadget in a window on the Mac
+simulator/run.sh --headless   # scripted, no window (send sim.help)
+```
+
+The real firmware, built for the Mac, in a window drawn from the case's CAD:
+touch the glass with the mouse or trackpad, click or hold A, B, C, PWR and BOOT,
+and type into text fields with the keyboard. A control panel sets battery, USB,
+Wi-Fi, GPS and the mic. See [simulator/README.md](simulator/README.md).
+
+## Latest changes
+
+- **Simulator:** the case from its CAD, with working A/B/C, PWR and BOOT; trackpad
+  swipes; Mac keyboard typing; a `simulator/` entry point.
+- **Voice:**
+  - The reply's mic records on a tap and sends on the next (or hold and let go).
+  - "RECORDING 2.4s" shows in red while the mic is on.
+  - One reply view: the card opens as Muse speaks and stays with Reply and Clear.
+  - Muse keeps its size from holding to talk through thinking.
+- **Charging:** the charge ring and percentage step aside during a voice turn; the
+  status line doesn't repeat the level on USB.
+- **Power:** holding PWR for a second opens a Restart / Shut down menu.
+- **How to use** (Settings): a 16-page guide for new users, covering the buttons as
+  they're mapped now, talking to Muse, AI use, and privacy.
+- **Wi-Fi:**
+  - Each saved network has its own page: Auto-Join, Configure IP (automatic or
+    manual address, subnet, router, DNS), live details, Join, Forget.
+  - Reset pairing keeps saved networks (the 5 s hold still wipes everything).
+  - WPA3 networks that require H2E now join.
+  - A network saved without its password says "No password saved".
+- **Pairing:**
+  - Unpaired, the voice pipeline waits until pairing, and the pairing Wi-Fi scan
+    runs on PSRAM. Both free enough internal RAM for Wi-Fi, the scan the app
+    asks for, and the SD card.
+  - Fixed a boot loop after Reset pairing (the I2S buffers couldn't be allocated).
+- **GPS:** the BE-220's time pulse is switchable (`>gps.led=0|1|PERIOD,ON`), and
+  `>gps.valset=KEY,VALUE[,SIZE]` sets any u-blox key. Its blue light isn't on the
+  time pulse, so it stays on.
 
 ## Fonts and maps
 

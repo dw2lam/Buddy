@@ -501,3 +501,67 @@ bool sim_display_shot(const char *path)
     fprintf(stderr, "%s %s\n", ok ? "@shot" : "@shot FAILED", p);
     return ok;
 }
+
+/* ---- The Mac keyboard into the firmware's text fields ----
+ * The text field on screen now (the focused one, or else the only visible one),
+ * found under the display lock. Return sends READY to the visible keyboard
+ * beside it, as its OK key would. */
+static lv_obj_t *find_ta(lv_obj_t *o, lv_obj_t **any)
+{
+    if (!o || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return NULL;
+    if (lv_obj_check_type(o, &lv_textarea_class) && lv_obj_is_visible(o)) {
+        if (lv_obj_has_state(o, LV_STATE_FOCUSED)) return o;
+        if (!*any) *any = o;
+    }
+    uint32_t n = lv_obj_get_child_count(o);
+    for (uint32_t i = 0; i < n; i++) {
+        lv_obj_t *f = find_ta(lv_obj_get_child(o, (int32_t)i), any);
+        if (f) return f;
+    }
+    return NULL;
+}
+
+static lv_obj_t *text_field(void)
+{
+    lv_obj_t *any = NULL, *f = NULL;
+    lv_obj_t *roots[] = { lv_layer_sys(), lv_layer_top(), lv_screen_active() };
+    for (int i = 0; i < 3 && !f; i++) f = find_ta(roots[i], &any);
+    return f ? f : any;
+}
+
+static void send_ready(lv_obj_t *o, lv_obj_t *ta)
+{
+    if (!o || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return;
+    if (o != ta && lv_obj_is_visible(o)) lv_obj_send_event(o, LV_EVENT_READY, NULL);
+    uint32_t n = lv_obj_get_child_count(o);
+    for (uint32_t i = 0; i < n; i++) send_ready(lv_obj_get_child(o, (int32_t)i), ta);
+}
+
+bool sim_text_field_open(void)
+{
+    if (!sim_display_lock(50)) return false;
+    bool open = text_field() != NULL;
+    sim_display_unlock();
+    return open;
+}
+
+bool sim_text_key(int key, const char *utf8)
+{
+    if (!sim_display_lock(50)) return false;
+    lv_obj_t *ta = text_field();
+    bool used = ta != NULL;
+    if (ta) {
+        switch (key) {
+        case SIM_KEY_BACKSPACE: lv_textarea_delete_char(ta); break;
+        case SIM_KEY_DELETE:    lv_textarea_delete_char_forward(ta); break;
+        case SIM_KEY_LEFT:      lv_textarea_cursor_left(ta); break;
+        case SIM_KEY_RIGHT:     lv_textarea_cursor_right(ta); break;
+        case SIM_KEY_RETURN:    send_ready(lv_obj_get_parent(ta), ta); break;
+        default:
+            if (utf8 && *utf8) lv_textarea_add_text(ta, utf8);
+            else used = false;
+        }
+    }
+    sim_display_unlock();
+    return used;
+}

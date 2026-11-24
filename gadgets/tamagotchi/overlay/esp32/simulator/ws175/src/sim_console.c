@@ -128,6 +128,19 @@ static void *boot_click(void *arg)
     return NULL;
 }
 
+/* A case button: arg = button | presses << 4 | held ms << 8 (0: a quick press). */
+static void *case_button(void *arg)
+{
+    int a = (int)(intptr_t)arg, i = a & 15, n = (a >> 4) & 15, ms = a >> 8;
+    for (int k = 0; k < n; k++) {
+        sim_board_case_button(i, true);
+        sim_sleep_us((int64_t)(ms ? ms : 90) * 1000);
+        sim_board_case_button(i, false);
+        if (k + 1 < n) sim_sleep_us(130 * 1000);
+    }
+    return NULL;
+}
+
 /* Talking: BOOT held with the mic hearing a voice, then let go. */
 static void *talk(void *arg)
 {
@@ -252,6 +265,7 @@ static const char HELP[] =
     "  sim.battery=0..100  sim.usb=0|1  sim.charge=0|1  sim.nobattery=0|1  sim.battrate=X\n"
     "  sim.pwr=click|long|down|up|MS       PWR key (AXP2101)\n"
     "  sim.boot=click|down|up|MS           BOOT key (talk)\n"
+    "  sim.btn=a|b|c,click|double|triple|down|up|MS  the case's buttons\n"
     "  sim.talk=MS                         hold BOOT while the mic hears a voice\n"
     "  sim.mic=0..1  sim.speaker=0|1 (Mac audio out, default 0)\n"
     "  sim.tilt=ROLL,PITCH (deg)  sim.shake  sim.nudge\n"
@@ -327,6 +341,18 @@ bool sim_command(const char *raw)
         if (!strcmp(v, "down")) sim_board_power_key(true);
         else if (!strcmp(v, "up")) sim_board_power_key(false);
         else spawn(pwr_click, (void *)(intptr_t)(!strcmp(v, "long") ? 2200 : atoi(v) > 0 ? atoi(v) : 150));
+    } else if (!strcmp(k, "btn")) {
+        /* sim.btn=a|b|c,click|double|triple|down|up|MS */
+        int i = (v[0] | 0x20) - 'a';
+        const char *how = strchr(v, ',') ? strchr(v, ',') + 1 : "click";
+        if (i >= 0 && i < 3) {
+            if (!strcmp(how, "down")) sim_board_case_button(i, true);
+            else if (!strcmp(how, "up")) sim_board_case_button(i, false);
+            else {
+                int n = !strcmp(how, "double") ? 2 : !strcmp(how, "triple") ? 3 : 1, ms = atoi(how);
+                spawn(case_button, (void *)(intptr_t)(i | n << 4 | (ms > 0 ? ms : 0) << 8));
+            }
+        }
     } else if (!strcmp(k, "boot")) {
         if (!strcmp(v, "down")) sim_board_boot_key(true);
         else if (!strcmp(v, "up")) sim_board_boot_key(false);

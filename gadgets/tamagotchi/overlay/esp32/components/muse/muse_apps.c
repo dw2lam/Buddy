@@ -884,7 +884,11 @@ static const char *gps_problem(const buddy_gps_status_t *g)
     if (!g->heard) {
         return "No GPS module found";
     }
-    snprintf(buf, sizeof(buf), "Searching, %d satellites", g->fix.sats);
+    /* fix.sats counts only those used in a fix: 0 until there is one. */
+    if (!g->fix.sky_heard) {
+        return "No satellites yet";
+    }
+    snprintf(buf, sizeof(buf), "Searching, %d satellites", g->fix.sky_heard);
     return buf;
 }
 

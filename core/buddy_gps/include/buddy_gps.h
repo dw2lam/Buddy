@@ -34,5 +34,15 @@ void buddy_gps_status(buddy_gps_status_t *out);
  * the wire, and the rate is held to 5 below 38400 baud. Needs tx_gpio and a
  * module heard; other modules ignore it. Returns the rate asked for, or 0. */
 int buddy_gps_set_rate(int hz);
+/* The module's light (a u-blox's TIMEPULSE, the BE-220's blue LED): on for
+ * on_ms of every period_ms, whether or not there is a fix. on_ms 0 turns it
+ * off; on_ms >= period_ms keeps it on. Kept re-sent, since the module forgets
+ * it when it loses power. Needs tx_gpio; other modules ignore it. */
+/* One UBX-CFG-VALSET item to the module's RAM layer (size 1, 2 or 4 bytes), for
+ * trying keys from the bench. */
+void buddy_gps_valset(uint32_t key, uint32_t value, int size);
+void buddy_gps_set_led(int period_ms, int on_ms);
+/* The module's sentences, as they come, to the console for that long (0 stops). */
+void buddy_gps_echo(int seconds);
 /* Feeds NMEA as if the module sent it, for tests and replays. Needs no start. */
 void buddy_gps_inject(const char *nmea);

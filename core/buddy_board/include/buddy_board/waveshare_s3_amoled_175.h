@@ -18,15 +18,17 @@
 
 /* The buddy case's wiring (its build guide): the GPS on the header's RXD and
  * TXD (GPIO44 and 43; the console is on USB, so UART0's pins are free, and
- * UART1 takes them), the three buttons on IO17, IO18 and IO16, each
+ * UART1 takes them), the three buttons on IO16, IO17 and IO18, each
  * switching to 3V3 through one shared splice (pressed reads high). */
 #define BUDDY_GPS_UART          1
 #define BUDDY_GPS_RX            44      /* RXD, to the module's TX */
 #define BUDDY_GPS_TX            43      /* TXD, to the module's RX */
 
-#define BUDDY_BUTTON_GPIO_A     17      /* button A, one dent */
-#define BUDDY_BUTTON_GPIO_B     18      /* button B, two dents */
-#define BUDDY_BUTTON_GPIO_C     16      /* button C, three dents */
+/* As David's buddy is actually wired (tested 2026-11-19: A, B, C pressed in
+ * turn read IO16, IO17, IO18), not the guide's IO17/IO18/IO16. */
+#define BUDDY_BUTTON_GPIO_A     16      /* button A, one dent */
+#define BUDDY_BUTTON_GPIO_B     17      /* button B, two dents */
+#define BUDDY_BUTTON_GPIO_C     18      /* button C, three dents */
 
 /* Shared I2C: AXP2101 0x34, ES8311 0x18, ES7210 0x40, PCF85063 RTC 0x51,
  * QMI8658 IMU 0x6B, TCA9554 0x20, CST9217 touch 0x5A. */

@@ -10,12 +10,13 @@
  *           (16384 LSB/g), from the panel's tilt plus shake and nudge.
  *   GPIO
  *     0     BOOT button (talk), active low with pull-up
- *     16, 43, 44  the header's optional buttons (muse_buttons.c)
+ *     16, 17, 18  the case's buttons A, B, C (muse_buttons.c), pulled down: sim.btn
  *
  * Writes are logged at debug level; unknown registers read back what was
  * written (0 at reset).
  */
 #include <math.h>
+#include "buddy_board/waveshare_s3_amoled_175.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -325,6 +326,7 @@ esp_err_t gpio_config(const gpio_config_t *cfg)
         if (!(cfg->pin_bit_mask & (1ULL << g))) continue;
         s_pins[g].input = cfg->mode & GPIO_MODE_INPUT;
         s_pins[g].pullup = cfg->pull_up_en;
+        if (cfg->pull_down_en) s_pins[g].level = 0;   /* held low until something drives it */
         s_pins[g].intr = cfg->intr_type;
     }
     return ESP_OK;
@@ -364,6 +366,14 @@ void sim_gpio_set_input(gpio_num_t g, int level)
     s_pins[g].level = level;
     pthread_mutex_unlock(&s_gpio_lock);
     maybe_interrupt(g);
+}
+
+void sim_board_case_button(int i, bool down)
+{
+    static const gpio_num_t PINS[] = { BUDDY_BUTTON_GPIO_A, BUDDY_BUTTON_GPIO_B, BUDDY_BUTTON_GPIO_C };
+    if (i < 0 || i > 2) return;
+    g_sim.case_held[i] = down;
+    sim_gpio_set_input(PINS[i], down ? 1 : 0);
 }
 
 void sim_board_boot_key(bool down)

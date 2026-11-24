@@ -34,3 +34,5 @@ void muse_care_tick(void);
 void muse_care_open(void);
 void muse_care_close(void);
 bool muse_care_is_open(void);
+/* Do one of Care's six (0 Feed, Water, Play, Clean, Medicine, 5 Lights), as its button does. */
+void muse_care_act(int i);

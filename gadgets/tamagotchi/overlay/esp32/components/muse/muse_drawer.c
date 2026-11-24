@@ -22,6 +22,7 @@
 #include <strings.h>
 
 #include "muse_apps.h"
+#include "muse_scroll.h"
 #include "muse_board.h"
 #include "muse_ui.h"
 
@@ -55,6 +56,9 @@ void muse_drawer_open(const muse_app_t *app)
     s_open = app;
     muse_ui_set_swipe_enabled(false);
     lv_obj_t *page = bui_nav_push(s_tile, app->name, on_popped, NULL);
+    /* The swipe pictures (~425 KB each) go now, not at the UI's next tick: Maps
+     * takes 1.5 MB in its build and found it gone (2026-11-19). */
+    muse_scroll_pause(true);
     app->build(page);
 }
 

@@ -286,6 +286,13 @@ static void build(void)
     s_pwr_state = value_label();
     add(s_pwr_state);
 
+    /* The case's three buttons on the header (A IO16, B IO17, C IO18). Click,
+     * double/triple click or hold them like the real ones. */
+    section(@"Case buttons (A, B, C)");
+    row(@[ hold(@"A  (one dent)", ^{ sim_board_case_button(0, true); }, ^{ sim_board_case_button(0, false); }),
+           hold(@"B  (two dents)", ^{ sim_board_case_button(1, true); }, ^{ sim_board_case_button(1, false); }),
+           hold(@"C  (three dents)", ^{ sim_board_case_button(2, true); }, ^{ sim_board_case_button(2, false); }) ]);
+
     /* Motion */
     section(@"Motion (QMI8658)");
     s_roll_l = value_label();

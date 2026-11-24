@@ -2,14 +2,18 @@
  * Waveshare ESP32-S3-Touch-AMOLED-1.75 simulator: entry point and the round
  * screen window.
  *
- * The window is borderless and transparent: just the round 466 px panel in a
- * thin bezel, with the board's two side buttons (PWR above, BOOT below, where
- * the firmware's hints point). The mouse is a finger on the glass (press,
- * drag, long-press, swipe; one finger, as the CST9217 is driven), a trackpad
- * pinch is a two-finger pinch. Drag the bezel to move the window.
+ * The window is the case, drawn from its CAD (sim_case_geom.h, generated from
+ * Final Project/buddy_case.py): pink front, cream back and loop, the three teal
+ * buttons A, B, C under the screen and the PWR (upper) and BOOT (lower)
+ * plungers out of the right-hand side. Click or hold any of them; hover for its
+ * name. The mouse is a finger on the glass (press, drag, long-press, swipe; one
+ * finger, as the CST9217 is driven), a two-finger trackpad swipe drags a finger
+ * across the glass, a pinch is a pinch. Drag the case to move the window.
  *
- * Keys in the screen window: Space = hold BOOT (talk), P = save a PNG,
- * 1 / 2 / 3 = 1x / actual size / 2x, Cmd-, = the control panel, Cmd-Q quits.
+ * Keys: with a text field on screen the keyboard types into it (Return sends,
+ * Cmd-V pastes). Otherwise A / B / C = hold that button, arrows = swipe,
+ * Space = hold BOOT (talk), P = save a PNG, 1 / 2 / 3 = 1x / actual size / 2x,
+ * Cmd-, = the control panel, Cmd-Q quits.
  *
  * Without a window (--headless, or SDL_VIDEODRIVER=dummy like the other
  * simulator) it runs the same firmware and takes the same stdin commands.
@@ -25,6 +29,7 @@
 #include <unistd.h>
 
 #include "sim.h"
+#include "sim_case_geom.h"
 
 void sim_hw_init(void);
 void sim_gps_init(void);
@@ -50,7 +55,84 @@ void sim_main_power_on(void)
 
 /* ======================= the screen window ======================= */
 
-#define BEZEL 16.0
+
+/* The window is the case, drawn from its CAD (sim_case_geom.h, mm, board-
+ * centred, +y up): the pink front with its halo and lower-third line, the
+ * cream back's teardrop loop above, the three teal buttons below the screen
+ * and the PWR / BOOT plungers standing proud of the right-hand side. */
+#define PLUNGER_OUT 2.0   /* mm the side plungers stand proud of the skin (exaggerated a little, so they're easy to hit) */
+#define PLUNGER_IN 3.0    /* mm of plunger drawn inside the skin (hidden under the front) */
+#define PLUNGER_TRAVEL 1.0
+
+static CGRect case_bounds(void)
+{
+    static CGRect b;
+    if (b.size.width > 0) return b;
+    CGFloat x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+    for (size_t i = 0; i < sizeof(CASE_BACK) / sizeof(CASE_BACK[0]); i++) {
+        x0 = fmin(x0, CASE_BACK[i][0]); x1 = fmax(x1, CASE_BACK[i][0]);
+        y0 = fmin(y0, CASE_BACK[i][1]); y1 = fmax(y1, CASE_BACK[i][1]);
+    }
+    for (size_t i = 0; i < sizeof(CASE_FRONT) / sizeof(CASE_FRONT[0]); i++) {
+        x0 = fmin(x0, CASE_FRONT[i][0]); x1 = fmax(x1, CASE_FRONT[i][0]);
+        y0 = fmin(y0, CASE_FRONT[i][1]); y1 = fmax(y1, CASE_FRONT[i][1]);
+    }
+    x1 += PLUNGER_OUT + 1;
+    const CGFloat m = 3;   /* room for the window's shadow */
+    b = CGRectMake(x0 - m, y0 - m, x1 - x0 + 2 * m, y1 - y0 + 2 * m);
+    return b;
+}
+
+/* Points a mm when the panel is drawn at px points a pixel. */
+static CGFloat mm_k(CGFloat px) { return px * SIM_W / CASE_SCREEN_D; }
+
+static NSSize case_size(CGFloat px)
+{
+    CGRect b = case_bounds();
+    return NSMakeSize(ceil(b.size.width * mm_k(px)), ceil(b.size.height * mm_k(px)));
+}
+
+static CGPathRef poly_path(const float (*pts)[2], size_t n)
+{
+    CGMutablePathRef p = CGPathCreateMutable();
+    /* smooth: a closed Catmull-Rom through the CAD's points */
+    for (size_t i = 0; i < n; i++) {
+        const float *a = pts[(i + n - 1) % n], *b = pts[i], *c = pts[(i + 1) % n], *d = pts[(i + 2) % n];
+        if (i == 0) CGPathMoveToPoint(p, NULL, b[0], b[1]);
+        CGPathAddCurveToPoint(p, NULL, b[0] + (c[0] - a[0]) / 6, b[1] + (c[1] - a[1]) / 6,
+                              c[0] - (d[0] - b[0]) / 6, c[1] - (d[1] - b[1]) / 6, c[0], c[1]);
+    }
+    CGPathCloseSubpath(p);
+    return p;
+}
+
+static CGColorRef rgb(int r, int g, int b, CGFloat a)
+{
+    return CGColorCreateSRGB(r / 255.0, g / 255.0, b / 255.0, a);
+}
+
+static void fill_gradient(CGContextRef ctx, CGPathRef clip, CGColorRef top, CGColorRef bottom, CGFloat y0, CGFloat y1)
+{
+    CGContextSaveGState(ctx);
+    CGContextAddPath(ctx, clip);
+    CGContextEOClip(ctx);
+    CFArrayRef cols = CFArrayCreate(NULL, (const void *[]){ top, bottom }, 2, &kCFTypeArrayCallBacks);
+    CGGradientRef g = CGGradientCreateWithColors(NULL, cols, NULL);
+    CGContextDrawLinearGradient(ctx, g, CGPointMake(0, y1), CGPointMake(0, y0), 0);
+    CGGradientRelease(g);
+    CFRelease(cols);
+    CGContextRestoreGState(ctx);
+}
+
+static void radial(CGContextRef ctx, CGPoint c0, CGFloat r0, CGPoint c1, CGFloat r1, CGColorRef a, CGColorRef b, CGColorRef cc)
+{
+    const void *v[3] = { a, b, cc };
+    CFArrayRef cols = CFArrayCreate(NULL, v, cc ? 3 : 2, &kCFTypeArrayCallBacks);
+    CGGradientRef g = CGGradientCreateWithColors(NULL, cols, NULL);
+    CGContextDrawRadialGradient(ctx, g, c0, r0, c1, r1, kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation);
+    CGGradientRelease(g);
+    CFRelease(cols);
+}
 
 @interface MuseScreenView : NSView
 @property(nonatomic) CGFloat px;   /* points per panel pixel */
@@ -71,6 +153,10 @@ void sim_main_power_on(void)
     int _seenBright;
     bool _seenOff;
     bool _touching, _onPwr, _onBoot, _dragging;
+    bool _typed;                 /* the last key went into a text field */
+    int _onCase;                 /* case button under the mouse, or -1 */
+    bool _scrolling;             /* a two-finger trackpad swipe acting as a finger */
+    CGFloat _sx, _sy;            /* its finger, in panel pixels */
     NSTrackingArea *_track;
 }
 
@@ -80,6 +166,7 @@ void sim_main_power_on(void)
         _rgba = malloc(SIM_W * SIM_H * 4);
         _px = 1;
         _seenFrame = UINT32_MAX;
+        _onCase = -1;
         self.wantsLayer = YES;
         self.allowedTouchTypes = NSTouchTypeMaskIndirect;
     }
@@ -90,16 +177,59 @@ void sim_main_power_on(void)
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
 
-- (NSPoint)centre { return NSMakePoint(NSMidX(self.bounds), NSMidY(self.bounds)); }
+- (CGFloat)k { return mm_k(_px); }
+/* The screen's centre in the view (the case's origin). */
+- (NSPoint)centre
+{
+    CGRect b = case_bounds();
+    return NSMakePoint(-b.origin.x * [self k], (b.origin.y + b.size.height) * [self k]);
+}
 - (CGFloat)screenR { return SIM_W * _px / 2; }
-
-/* The side buttons, as the board's: 40 degrees above (PWR) and below (BOOT) 3 o'clock. */
-- (NSRect)buttonRect:(bool)pwr
+- (NSPoint)mm:(CGFloat)x :(CGFloat)y
 {
     NSPoint c = [self centre];
-    CGFloat r = [self screenR] + BEZEL, a = 40 * M_PI / 180;
-    CGFloat x = c.x + r * cos(a) - 3, y = c.y + (pwr ? -1 : 1) * r * sin(a);
-    return NSMakeRect(x, y - 14, 9, 28);
+    return NSMakePoint(c.x + x * [self k], c.y - y * [self k]);
+}
+
+/* A side plunger under a point (view coords): its frame runs out along the
+ * plunger's axis from the screen's centre. */
+- (bool)onPlunger:(bool)pwr at:(NSPoint)p
+{
+    NSPoint c = [self centre];
+    CGFloat a = (pwr ? CASE_PWR_ANG : CASE_BOOT_ANG) * M_PI / 180, r0 = pwr ? CASE_PWR_R : CASE_BOOT_R;
+    CGFloat x = (p.x - c.x) / [self k], y = -(p.y - c.y) / [self k];
+    CGFloat u = x * cos(a) + y * sin(a), v = -x * sin(a) + y * cos(a);
+    return u > r0 - 2 && u < r0 + PLUNGER_OUT + 2.5 && fabs(v) < CASE_PLUNGER_D / 2 + 1.5;
+}
+
+- (NSPoint)caseCentre:(int)i { return [self mm:CASE_BUTTONS[i][0] :CASE_BUTTONS[i][1]]; }
+
+- (int)caseAt:(NSPoint)p
+{
+    for (int i = 0; i < 3; i++) {
+        NSPoint q = [self caseCentre:i];
+        if (hypot(p.x - q.x, p.y - q.y) <= (CASE_BTN_CAP_D / 2 + 1.2) * [self k]) return i;
+    }
+    return -1;
+}
+
+/* Hover names, so each part can be found by pointing at it. */
+- (void)setFrameSize:(NSSize)sz
+{
+    [super setFrameSize:sz];
+    [self removeAllToolTips];
+    CGFloat k = [self k], rb = (CASE_BTN_CAP_D / 2 + 1) * k;
+    NSString *names[] = { @"A (one dent)", @"B (two dents)", @"C (three dents)" };
+    for (int i = 0; i < 3; i++) {
+        NSPoint q = [self caseCentre:i];
+        [self addToolTipRect:NSMakeRect(q.x - rb, q.y - rb, 2 * rb, 2 * rb) owner:names[i] userData:NULL];
+    }
+    for (int i = 0; i < 2; i++) {
+        CGFloat a = (i ? CASE_BOOT_ANG : CASE_PWR_ANG) * M_PI / 180, r = (i ? CASE_BOOT_R : CASE_PWR_R) + PLUNGER_OUT / 2;
+        NSPoint q = [self mm:r * cos(a) :r * sin(a)];
+        CGFloat h = (CASE_PLUNGER_D / 2 + 1.5) * k;
+        [self addToolTipRect:NSMakeRect(q.x - h, q.y - h, 2 * h, 2 * h) owner:i ? @"BOOT (hold to talk)" : @"PWR" userData:NULL];
+    }
 }
 
 - (void)refresh
@@ -107,6 +237,13 @@ void sim_main_power_on(void)
     uint32_t f = sim_display_frame_count();
     int b = g_sim.brightness;
     bool off = g_sim.panel_sleep || g_sim.powered_off;
+    static bool seenCase[5];   /* A, B, C, PWR, BOOT: redraw when one is pressed or let go */
+    bool caseChanged = false;
+    for (int i = 0; i < 5; i++) {
+        bool h = i < 3 ? g_sim.case_held[i] : i == 3 ? g_sim.pwr_held : g_sim.boot_held;
+        if (seenCase[i] != h) { seenCase[i] = h; caseChanged = true; }
+    }
+    if (caseChanged) [self setNeedsDisplay:YES];
     if (f == _seenFrame && b == _seenBright && off == _seenOff) return;
     _seenFrame = f;
     _seenBright = b;
@@ -124,23 +261,131 @@ void sim_main_power_on(void)
 
 - (void)drawRect:(NSRect)dirty
 {
+    CGContextRef ctx = [NSGraphicsContext currentContext].CGContext;
     NSPoint c = [self centre];
-    CGFloat r = [self screenR];
-    /* Buttons, then the bezel over their inner ends, then the glass. */
+    CGFloat r = [self screenR], k = [self k];
+    CGPathRef front = poly_path(CASE_FRONT, sizeof(CASE_FRONT) / sizeof(CASE_FRONT[0]));
+    CGPathRef back = poly_path(CASE_BACK, sizeof(CASE_BACK) / sizeof(CASE_BACK[0]));
+    CGRect fb = CGPathGetBoundingBox(front), bb = CGPathGetBoundingBox(back);
+
+    CGContextSaveGState(ctx);
+    CGContextTranslateCTM(ctx, c.x, c.y);
+    CGContextScaleCTM(ctx, k, -k);   /* mm, +y up */
+
+    /* The back shell: only its teardrop loop shows above the front. */
+    CGMutablePathRef shell = CGPathCreateMutableCopy(back);
+    CGPathAddEllipseInRect(shell, NULL, CGRectMake(-CASE_LOOP_D / 2, CASE_LOOP_Y - CASE_LOOP_D / 2, CASE_LOOP_D, CASE_LOOP_D));
+    CGColorRef cream0 = rgb(250, 240, 218, 1), cream1 = rgb(228, 208, 172, 1);
+    fill_gradient(ctx, shell, cream0, cream1, CGRectGetMinY(bb), CGRectGetMaxY(bb));
+    CGContextSetStrokeColorWithColor(ctx, (CGColorRef)CFAutorelease(rgb(200, 178, 140, 1)));
+    CGContextSetLineWidth(ctx, 0.5);
+    CGContextAddEllipseInRect(ctx, CGRectMake(-CASE_LOOP_D / 2 - 0.25, CASE_LOOP_Y - CASE_LOOP_D / 2 - 0.25, CASE_LOOP_D + 0.5, CASE_LOOP_D + 0.5));
+    CGContextStrokePath(ctx);
+    CGPathRelease(shell);
+
+    /* The side plungers, teal, standing out of the right-hand side. */
     for (int i = 0; i < 2; i++) {
-        bool held = i == 0 ? g_sim.pwr_held : g_sim.boot_held;
-        [[NSColor colorWithWhite:held ? 0.55 : 0.32 alpha:1] setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:[self buttonRect:i == 0] xRadius:3 yRadius:3] fill];
+        bool pwr = i == 0, held = pwr ? g_sim.pwr_held : g_sim.boot_held;
+        CGFloat a = pwr ? CASE_PWR_ANG : CASE_BOOT_ANG, r0 = pwr ? CASE_PWR_R : CASE_BOOT_R;
+        CGFloat out = PLUNGER_OUT - (held ? PLUNGER_TRAVEL : 0), w = CASE_PLUNGER_D;
+        CGContextSaveGState(ctx);
+        CGContextRotateCTM(ctx, a * M_PI / 180);
+        CGRect head = CGRectMake(r0 - PLUNGER_IN, -w / 2, PLUNGER_IN + out, w);
+        CGPathRef hp = CGPathCreateWithRoundedRect(head, fmin(w / 2 - 0.01, (PLUNGER_IN + out) / 2 - 0.01), w / 2 - 0.01, NULL);
+        CGColorRef t0 = held ? rgb(20, 150, 140, 1) : rgb(70, 214, 200, 1), t1 = held ? rgb(10, 105, 98, 1) : rgb(22, 160, 148, 1);
+        fill_gradient(ctx, hp, t0, t1, -w / 2, w / 2);
+        CGContextAddPath(ctx, hp);
+        CGContextSetStrokeColorWithColor(ctx, (CGColorRef)CFAutorelease(rgb(10, 100, 94, 1)));
+        CGContextSetLineWidth(ctx, 0.25);
+        CGContextStrokePath(ctx);
+        CGPathRelease(hp);
+        CFRelease(t0); CFRelease(t1);
+        CGContextRestoreGState(ctx);
     }
-    NSRect outer = NSMakeRect(c.x - r - BEZEL, c.y - r - BEZEL, 2 * (r + BEZEL), 2 * (r + BEZEL));
-    NSGradient *g = [[NSGradient alloc] initWithStartingColor:[NSColor colorWithWhite:0.30 alpha:1]
-                                                  endingColor:[NSColor colorWithWhite:0.10 alpha:1]];
-    [g drawInBezierPath:[NSBezierPath bezierPathWithOvalInRect:outer] angle:-90];
-    [[NSColor blackColor] setFill];
-    NSRect glass = NSMakeRect(c.x - r - 3, c.y - r - 3, 2 * r + 6, 2 * r + 6);
-    [[NSBezierPath bezierPathWithOvalInRect:glass] fill];
+
+    /* The pink front, rolled off at its edge by the 5 mm fillet. */
+    CGColorRef pink0 = rgb(252, 184, 196, 1), pink1 = rgb(238, 150, 168, 1);
+    fill_gradient(ctx, front, pink0, pink1, CGRectGetMinY(fb), CGRectGetMaxY(fb));
+    CGContextSaveGState(ctx);
+    CGContextAddPath(ctx, front);
+    CGContextClip(ctx);
+    /* many faint strokes, narrowing toward the edge: a smooth roll-off with no bands */
+    for (int i = 0; i < 24; i++) {
+        CGFloat t = i / 23.0;
+        CGContextAddPath(ctx, front);
+        CGContextSetStrokeColorWithColor(ctx, (CGColorRef)CFAutorelease(rgb(170, 80, 104, 0.022 + 0.02 * t * t)));
+        CGContextSetLineWidth(ctx, 2 * CASE_FILLET * (1 - t) + 0.5);
+        CGContextStrokePath(ctx);
+    }
+    /* a soft light on the upper edge */
+    CGContextSaveGState(ctx);
+    CGContextTranslateCTM(ctx, 0.5, -0.9);
+    CGContextAddPath(ctx, front);
+    CGContextSetStrokeColorWithColor(ctx, (CGColorRef)CFAutorelease(rgb(255, 236, 240, 0.35)));
+    CGContextSetLineWidth(ctx, 1.4);
+    CGContextClipToRect(ctx, CGRectMake(-60, 0, 120, 60));
+    CGContextStrokePath(ctx);
+    CGContextRestoreGState(ctx);
+
+    /* the lower-third line, stopping short of the halo */
+    CGContextSaveGState(ctx);
+    CGMutablePathRef band = CGPathCreateMutable();
+    CGPathAddRect(band, NULL, CGRectMake(-60, CASE_LINE_Y - CASE_LINE_W / 2, 120, CASE_LINE_W));
+    CGPathAddEllipseInRect(band, NULL, CGRectMake(-29.3, -29.3, 58.6, 58.6));
+    CGContextAddPath(ctx, band);
+    CGContextEOClip(ctx);
+    CGContextSetFillColorWithColor(ctx, (CGColorRef)CFAutorelease(rgb(196, 104, 126, 0.55)));
+    CGContextFillRect(ctx, CGRectMake(-60, CASE_LINE_Y - CASE_LINE_W / 2, 120, CASE_LINE_W * 0.55));
+    CGContextSetFillColorWithColor(ctx, (CGColorRef)CFAutorelease(rgb(255, 225, 232, 0.6)));
+    CGContextFillRect(ctx, CGRectMake(-60, CASE_LINE_Y - CASE_LINE_W / 2 - 0.25, 120, 0.3));
+    CGPathRelease(band);
+    CGContextRestoreGState(ctx);
+
+    /* the halo dished round the glass */
+    CGColorRef h0 = rgb(214, 118, 140, 1), h1 = rgb(236, 152, 170, 0.6), h2 = rgb(244, 168, 184, 0);
+    CGContextSaveGState(ctx);
+    CGContextAddEllipseInRect(ctx, CGRectMake(-CASE_HALO_R, -CASE_HALO_R, 2 * CASE_HALO_R, 2 * CASE_HALO_R));
+    CGContextClip(ctx);
+    radial(ctx, CGPointMake(0, 0), CASE_WINDOW_D / 2, CGPointMake(0, 0), CASE_HALO_R, h0, h1, h2);
+    CGContextRestoreGState(ctx);
+    CFRelease(h0); CFRelease(h1); CFRelease(h2);
+    CGContextRestoreGState(ctx);   /* front clip */
+
+    /* the glass, sitting 0.8 under the rim */
+    CGContextSetFillColorWithColor(ctx, (CGColorRef)CFAutorelease(rgb(150, 70, 92, 1)));
+    CGContextFillEllipseInRect(ctx, CGRectMake(-CASE_WINDOW_D / 2 - 0.35, -CASE_WINDOW_D / 2 - 0.35, CASE_WINDOW_D + 0.7, CASE_WINDOW_D + 0.7));
+    CGContextSetFillColorWithColor(ctx, (CGColorRef)CFAutorelease(rgb(12, 14, 18, 1)));
+    CGContextFillEllipseInRect(ctx, CGRectMake(-CASE_WINDOW_D / 2, -CASE_WINDOW_D / 2, CASE_WINDOW_D, CASE_WINDOW_D));
+
+    /* The three buttons: teal domes in their holes, with one, two, three dimples. */
+    for (int i = 0; i < 3; i++) {
+        bool held = g_sim.case_held[i];
+        CGFloat x = CASE_BUTTONS[i][0], y = CASE_BUTTONS[i][1], rc = CASE_BTN_CAP_D / 2 * (held ? 0.95 : 1);
+        CGContextSetFillColorWithColor(ctx, (CGColorRef)CFAutorelease(rgb(176, 86, 110, 1)));
+        CGContextFillEllipseInRect(ctx, CGRectMake(x - CASE_BTN_CAP_D / 2 - 0.5, y - CASE_BTN_CAP_D / 2 - 0.5, CASE_BTN_CAP_D + 1, CASE_BTN_CAP_D + 1));
+        CGContextSaveGState(ctx);
+        CGContextAddEllipseInRect(ctx, CGRectMake(x - rc, y - rc, 2 * rc, 2 * rc));
+        CGContextClip(ctx);
+        CGColorRef d0 = held ? rgb(40, 170, 158, 1) : rgb(120, 232, 220, 1),
+                   d1 = held ? rgb(18, 128, 120, 1) : rgb(34, 194, 180, 1),
+                   d2 = held ? rgb(8, 90, 84, 1) : rgb(16, 140, 130, 1);
+        radial(ctx, CGPointMake(x - rc * 0.3, y + rc * 0.35), 0, CGPointMake(x, y), rc, d0, d1, d2);
+        CFRelease(d0); CFRelease(d1); CFRelease(d2);
+        CGContextRestoreGState(ctx);
+        for (int d = 0; d <= i; d++) {
+            CGFloat dx = x + (d - i / 2.0) * 1.35, dy = y + 0.25;
+            CGContextSetFillColorWithColor(ctx, (CGColorRef)CFAutorelease(rgb(200, 255, 248, 0.45)));
+            CGContextFillEllipseInRect(ctx, CGRectMake(dx - 0.42, dy - 0.52, 0.84, 0.84));
+            CGContextSetFillColorWithColor(ctx, (CGColorRef)CFAutorelease(rgb(10, 100, 94, 1)));
+            CGContextFillEllipseInRect(ctx, CGRectMake(dx - 0.42, dy - 0.42, 0.84, 0.84));
+        }
+    }
+    CGContextRestoreGState(ctx);
+    CFRelease(cream0); CFRelease(cream1); CFRelease(pink0); CFRelease(pink1);
+    CGPathRelease(front);
+    CGPathRelease(back);
+
     if (_img) {
-        CGContextRef ctx = [NSGraphicsContext currentContext].CGContext;
         CGContextSaveGState(ctx);
         CGContextAddEllipseInRect(ctx, CGRectMake(c.x - r, c.y - r, 2 * r, 2 * r));
         CGContextClip(ctx);
@@ -168,13 +413,16 @@ void sim_main_power_on(void)
 {
     NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
     int x, y;
-    if (NSPointInRect(p, NSInsetRect([self buttonRect:true], -4, -4))) {
+    if ([self onPlunger:true at:p]) {
         _onPwr = true;
         if (g_sim.powered_off) sim_main_power_on();
         sim_board_power_key(true);
-    } else if (NSPointInRect(p, NSInsetRect([self buttonRect:false], -4, -4))) {
+    } else if ([self onPlunger:false at:p]) {
         _onBoot = true;
         sim_board_boot_key(true);
+    } else if ([self caseAt:p] >= 0) {
+        _onCase = [self caseAt:p];
+        sim_board_case_button(_onCase, true);
     } else if ([self toPanel:p x:&x y:&y]) {
         _touching = true;
         sim_touch_set(true, x, y);
@@ -202,8 +450,39 @@ void sim_main_power_on(void)
     }
     if (_onPwr) sim_board_power_key(false);
     if (_onBoot) sim_board_boot_key(false);
+    if (_onCase >= 0) sim_board_case_button(_onCase, false);
+    _onCase = -1;
     _touching = _onPwr = _onBoot = _dragging = false;
     [self setNeedsDisplay:YES];
+}
+
+/* A two-finger trackpad swipe is a finger dragged across the glass: it lands
+ * where the pointer is (or the centre, off the glass), follows the fingers and
+ * lifts when they do. Momentum after the lift is ignored. */
+- (void)scrollWithEvent:(NSEvent *)e { [self scrollWheel:e]; }
+- (void)scrollWheel:(NSEvent *)e
+{
+    if (!e.hasPreciseScrollingDeltas) return;        /* a mouse wheel */
+    if (e.momentumPhase != NSEventPhaseNone) return;
+    if (e.phase == NSEventPhaseBegan || (!_scrolling && e.phase == NSEventPhaseChanged)) {
+        if (_touching) return;
+        int x, y;
+        NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+        if (![self toPanel:p x:&x y:&y]) { x = SIM_W / 2; y = SIM_H / 2; }
+        _sx = x; _sy = y;
+        _scrolling = true;
+        sim_touch_set(true, x, y);
+    }
+    if (!_scrolling) return;
+    /* Where the fingers went, whatever the scroll-direction setting. */
+    CGFloat s = (e.isDirectionInvertedFromDevice ? 1 : -1) * 1.4 / _px;
+    _sx += e.scrollingDeltaX * s;
+    _sy += e.scrollingDeltaY * s;
+    CGFloat dx = _sx - SIM_W / 2.0, dy = _sy - SIM_H / 2.0, d = hypot(dx, dy), lim = SIM_W / 2.0 - 2;
+    if (d > lim) { _sx = SIM_W / 2.0 + dx / d * lim; _sy = SIM_H / 2.0 + dy / d * lim; }
+    bool ended = e.phase == NSEventPhaseEnded || e.phase == NSEventPhaseCancelled;
+    sim_touch_set(!ended, (int)lround(_sx), (int)lround(_sy));
+    if (ended) _scrolling = false;
 }
 
 - (void)magnifyWithEvent:(NSEvent *)e
@@ -217,13 +496,54 @@ void sim_main_power_on(void)
     sim_touch_pinch(!ended, scale);
 }
 
+/* With a text field open, the keyboard types into it (Return sends it, Esc
+ * leaves the keys to the shortcuts below, Cmd-V pastes); otherwise the keys
+ * are shortcuts. */
+- (BOOL)typeKey:(NSEvent *)e
+{
+    NSString *k = e.charactersIgnoringModifiers;
+    unichar ch = k.length ? [k characterAtIndex:0] : 0;
+    NSEventModifierFlags mods = e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl);
+    if (mods == NSEventModifierFlagCommand && [k isEqualToString:@"v"]) {
+        NSString *clip = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+        return clip.length && sim_text_key(SIM_KEY_TEXT, clip.UTF8String);
+    }
+    if (mods || ch == 0x1b) return NO;
+    switch (ch) {
+    case NSDeleteCharacter:       return sim_text_key(SIM_KEY_BACKSPACE, NULL);
+    case NSDeleteFunctionKey:     return sim_text_key(SIM_KEY_DELETE, NULL);
+    case NSLeftArrowFunctionKey:  return sim_text_key(SIM_KEY_LEFT, NULL);
+    case NSRightArrowFunctionKey: return sim_text_key(SIM_KEY_RIGHT, NULL);
+    case '\r': case NSEnterCharacter: return sim_text_key(SIM_KEY_RETURN, NULL);
+    }
+    if (ch >= 0xF700 && ch <= 0xF8FF) return NO;   /* other function keys */
+    NSString *t = e.characters;
+    if (!t.length || [t characterAtIndex:0] < 0x20) return NO;
+    return sim_text_key(SIM_KEY_TEXT, t.UTF8String);
+}
+
 - (void)keyDown:(NSEvent *)e
 {
+    if ([self typeKey:e]) { _typed = true; return; }
     if (e.isARepeat) return;
     NSString *k = e.charactersIgnoringModifiers;
     if ([k isEqualToString:@" "]) {
         g_sim.mic_level = g_sim.mic_level > 0 ? g_sim.mic_level : 0.5f;
         sim_board_boot_key(true);
+    } else if (k.length == 1 && strchr("abcABC", [k characterAtIndex:0])) {
+        sim_board_case_button(tolower([k characterAtIndex:0]) - 'a', true);
+    } else if (e.modifierFlags & NSEventModifierFlagFunction && k.length == 1 &&
+               [k characterAtIndex:0] >= NSUpArrowFunctionKey && [k characterAtIndex:0] <= NSRightArrowFunctionKey) {
+        /* Arrow keys swipe the way the arrow points. */
+        unichar a = [k characterAtIndex:0];
+        int m = SIM_W / 2, x2 = m, y2 = m, x1 = m, y1 = m, d = 150;
+        if (a == NSLeftArrowFunctionKey)  { x1 = m + d; x2 = m - d; }
+        if (a == NSRightArrowFunctionKey) { x1 = m - d; x2 = m + d; }
+        if (a == NSUpArrowFunctionKey)    { y1 = m + d; y2 = m - d; }
+        if (a == NSDownArrowFunctionKey)  { y1 = m - d; y2 = m + d; }
+        char cmd[64];
+        snprintf(cmd, sizeof(cmd), "sim.swipe=%d,%d,%d,%d,180", x1, y1, x2, y2);
+        sim_command(cmd);
     } else if ([k isEqualToString:@"p"]) {
         char path[256];
         snprintf(path, sizeof(path), "muse-sim-%ld.png", (long)time(NULL));
@@ -241,7 +561,11 @@ void sim_main_power_on(void)
 
 - (void)keyUp:(NSEvent *)e
 {
-    if ([e.charactersIgnoringModifiers isEqualToString:@" "]) sim_board_boot_key(false);
+    NSString *k = e.charactersIgnoringModifiers;
+    if (_typed) { _typed = false; if (!g_sim.boot_held && !g_sim.case_held[0] && !g_sim.case_held[1] && !g_sim.case_held[2]) return; }
+    if ([k isEqualToString:@" "]) sim_board_boot_key(false);
+    else if (k.length == 1 && strchr("abcABC", [k characterAtIndex:0]))
+        sim_board_case_button(tolower([k characterAtIndex:0]) - 'a', false);
 }
 @end
 
@@ -252,9 +576,11 @@ static MuseScreenView *s_view;
  * display, or 2x. */
 static CGFloat scale_for(int mode)
 {
-    if (mode == 2) return 2;
-    if (mode != 1) return 1;
     NSScreen *scr = s_win.screen ?: NSScreen.mainScreen;
+    /* 1x and 2x shrink to fit the screen: the case is taller than the panel */
+    CGFloat fit = (scr.visibleFrame.size.height - 24) / case_size(1).height;
+    if (mode == 2) return fmin(2, fit);
+    if (mode != 1) return fmin(1, fit);
     CGDirectDisplayID did = [scr.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
     CGSize mm = CGDisplayScreenSize(did);
     if (mm.width <= 0) return 1;
@@ -269,10 +595,10 @@ void sim_main_set_scale(int mode)
         s_scale_mode = mode;
         CGFloat px = scale_for(mode);
         s_view.px = px;
-        CGFloat side = SIM_W * px + 2 * BEZEL + 16;
+        NSSize sz = case_size(px);
         NSRect f = s_win.frame;
         NSPoint mid = NSMakePoint(NSMidX(f), NSMidY(f));
-        [s_win setFrame:NSMakeRect(mid.x - side / 2, mid.y - side / 2, side, side) display:YES];
+        [s_win setFrame:NSMakeRect(mid.x - sz.width / 2, mid.y - sz.height / 2, sz.width, sz.height) display:YES];
         [s_win invalidateShadow];
         fprintf(stderr, "@scale %s: %.3f points a pixel\n", mode == 1 ? "actual size" : mode == 2 ? "2x" : "1x", px);
     });
@@ -301,9 +627,10 @@ void sim_window_png(const char *path)
 @implementation MuseAppDelegate
 - (void)applicationDidFinishLaunching:(NSNotification *)n
 {
-    CGFloat side = SIM_W + 2 * BEZEL + 16;
     NSRect vis = NSScreen.mainScreen.visibleFrame;
-    NSRect r = NSMakeRect(NSMidX(vis) - side - 20, NSMidY(vis) - side / 2, side, side);
+    CGFloat px0 = fmin(1, (vis.size.height - 24) / case_size(1).height);
+    NSSize sz = case_size(px0);
+    NSRect r = NSMakeRect(NSMidX(vis) - sz.width - 20, NSMidY(vis) - sz.height / 2, sz.width, sz.height);
     s_win = [[MuseScreenWindow alloc] initWithContentRect:r styleMask:NSWindowStyleMaskBorderless
                                                   backing:NSBackingStoreBuffered defer:NO];
     s_win.opaque = NO;
@@ -311,7 +638,9 @@ void sim_window_png(const char *path)
     s_win.hasShadow = YES;
     s_win.title = @"Muse 1.75";
     s_win.acceptsMouseMovedEvents = YES;
-    s_view = [[MuseScreenView alloc] initWithFrame:NSMakeRect(0, 0, side, side)];
+    s_view = [[MuseScreenView alloc] initWithFrame:NSMakeRect(0, 0, sz.width, sz.height)];
+    s_view.px = px0;
+    [s_view setFrameSize:sz];
     s_win.contentView = s_view;
     [s_win makeKeyAndOrderFront:nil];
     [s_win makeFirstResponder:s_view];
@@ -331,7 +660,7 @@ void sim_window_png(const char *path)
     }];
     sim_panel_open();
     if (!getenv("MUSE_SIM_NO_ACTIVATE")) [NSApp activateIgnoringOtherApps:YES];
-    fprintf(stderr, "@window up: %.0fx%.0f points, round, borderless\n", side, side);
+    fprintf(stderr, "@window up: %.0fx%.0f points, the case, borderless\n", sz.width, sz.height);
 }
 
 - (void)showPanel:(id)sender { sim_panel_open(); }

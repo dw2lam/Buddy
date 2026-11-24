@@ -151,7 +151,12 @@ void muse_care_close(void)
 
 static void on_action(lv_event_t *e)
 {
-    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    muse_care_act((int)(intptr_t)lv_event_get_user_data(e));
+}
+
+/* A Care button's action, tapped or from the case's buttons (muse_buttons.c). */
+void muse_care_act(int i)
+{
     switch (i) {
     case A_FEED: muse_pet_feed(); break;
     case A_WATER: muse_pet_water(); break;

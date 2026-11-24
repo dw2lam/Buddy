@@ -127,7 +127,7 @@ target_link_libraries(lvgl_175 PRIVATE Threads::Threads)
 set(MUSE_SRCS
     muse_app.c muse_board.c muse_state.c muse_battery.c muse_audio.c muse_pmu.c muse_input.c
     muse_voice.c muse_adpcm.c muse_settings.c muse_text.c muse_lang.c muse_chat_text.c
-    muse_pixel_buddy.c muse_media.c muse_buttons.c muse_drawer.c muse_face_edit.c muse_weather.c
+    muse_pixel_buddy.c muse_media.c muse_buttons.c muse_power_menu.c muse_guide.c muse_drawer.c muse_face_edit.c muse_weather.c
     muse_apps.c muse_ui.c muse_menu.c muse_settings_ui.c muse_keypad.c muse_qwerty.c muse_words.c
     muse_swipe.c muse_quick.c muse_reply.c muse_map.c muse_nav.c muse_say.c muse_aod.c muse_charge.c muse_charge_view.c muse_battcal.c muse_retro.c muse_redline.c muse_pet.c muse_care.c muse_callbar.c muse_spotify.c
     muse_scroll.c muse_np.c muse_tjpgd.c muse_tts.c muse_boot.c muse_sdrecv.c muse_locate.c muse_clock.c muse_lv_mem.c)

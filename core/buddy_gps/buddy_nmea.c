@@ -86,6 +86,8 @@ static bool parse_gga(char **f, int n, buddy_gps_fix_t *fix)
     return true;
 }
 
+static void parse_gsv(buddy_nmea_t *p, char **f, int n, buddy_gps_fix_t *fix);
+
 static bool finish(buddy_nmea_t *p, buddy_gps_fix_t *fix)
 {
     p->line[p->len] = 0;
@@ -120,6 +122,10 @@ static bool finish(buddy_nmea_t *p, buddy_gps_fix_t *fix)
         return false;
     }
     const char *type = f[0] + 2;   /* past the talker */
+    if (!strcmp(type, "GSV")) {
+        parse_gsv(p, f, n, fix);
+        return false;   /* published with the next RMC or GGA */
+    }
     if (!strcmp(type, "RMC")) {
         return parse_rmc(f, n, fix);
     }
@@ -127,6 +133,51 @@ static bool finish(buddy_nmea_t *p, buddy_gps_fix_t *fix)
         return parse_gga(f, n, fix);
     }
     return false;
+}
+
+static int talker_slot(const char *t)
+{
+    switch (t[1]) {
+    case 'P': return 0;
+    case 'L': return 1;
+    case 'A': return 2;
+    case 'B': return 3;
+    case 'Q': return 4;
+    default: return 5;
+    }
+}
+
+/* $xxGSV,count,number,in view,{PRN,elevation,azimuth,C/N0} x up to 4[,signal] */
+static void parse_gsv(buddy_nmea_t *p, char **f, int n, buddy_gps_fix_t *fix)
+{
+    if (n < 4) return;
+    int slot = talker_slot(f[0]), count = atoi(f[1]), number = atoi(f[2]);
+    if (number == 1) {
+        p->heard_part[slot] = 0;
+        p->best_part[slot] = 0;
+    }
+    for (int k = 0; k < 4; k++) {
+        int b = 4 + 4 * k;
+        if (b + 3 >= n) break;
+        int cn0 = atoi(f[b + 3]);
+        if (f[b][0] && cn0 > 0) {
+            p->heard_part[slot]++;
+            if (cn0 > p->best_part[slot]) p->best_part[slot] = (uint8_t)cn0;
+        }
+    }
+    if (number != count) return;
+    p->view[slot] = (uint8_t)atoi(f[3]);
+    p->heard[slot] = p->heard_part[slot];
+    p->best[slot] = p->best_part[slot];
+    int view = 0, heard = 0, best = 0;
+    for (int i = 0; i < 6; i++) {
+        view += p->view[i];
+        heard += p->heard[i];
+        if (p->best[i] > best) best = p->best[i];
+    }
+    fix->sky_view = (uint8_t)(view > 255 ? 255 : view);
+    fix->sky_heard = (uint8_t)(heard > 255 ? 255 : heard);
+    fix->sky_best = (uint8_t)best;
 }
 
 bool buddy_nmea_feed(buddy_nmea_t *p, char c, buddy_gps_fix_t *fix)
