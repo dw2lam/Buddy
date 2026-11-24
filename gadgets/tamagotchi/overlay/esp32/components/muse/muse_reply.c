@@ -239,37 +239,59 @@ void muse_reply_tick(void)
         return;
     }
     bool shown = !lv_obj_has_flag(s_card, LV_OBJ_FLAG_HIDDEN);
-    /* One view for a reply: the card opens as Muse starts to speak it and
-     * stays (Reply, Clear) after; only a new turn takes it down. */
+    /* One view for a reply: the card opens the moment Muse starts speaking,
+     * showing the words as they're spoken (on the board the text streams in
+     * while it speaks), then the whole reply once it's done, with Reply and
+     * Clear. Only a new turn takes it down. */
+    static bool live;            /* showing the spoken caption, not yet the whole reply */
+    static uint32_t cap_ver;
     if (shown && (mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_THINKING)) {
         hide_card();   /* a new turn: the face shows it */
+        live = false;
         return;
     }
+    bool speaking = mode == MUSE_MODE_SPEAKING;
+    if (speaking && !shown) {
+        open_card();
+        lv_obj_add_flag(s_actions, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_answer, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(s_text, "");
+        lv_obj_set_style_text_font(s_text, bui_font(BUI_TITLE), 0);
+        lv_obj_set_style_text_align(s_text, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_color(s_text, lv_color_white(), 0);
+        live = true;
+        cap_ver = 0;
+        shown = true;
+    }
     if (shown) {
-        bool speaking = mode == MUSE_MODE_SPEAKING;
         const char *t = speaking ? "SPEAKING" : "MUSE";
         if (strcmp(lv_label_get_text(s_title), t)) lv_label_set_text(s_title, t);
         bool acts = lv_obj_has_flag(s_actions, LV_OBJ_FLAG_HIDDEN) && lv_obj_has_flag(s_answer, LV_OBJ_FLAG_HIDDEN);
         if (!speaking && acts) show_actions(false);
     }
+    if (live && speaking) {
+        char cap[MUSE_CAPTION_MAX];
+        if (muse_state_caption(cap, sizeof(cap), &cap_ver) && cap[0]) {
+            lv_label_set_text(s_text, cap);
+            place_text();
+        }
+    }
     uint32_t v = muse_hatch_last_reply(NULL, 0);
-    if (v == s_seen || (mode != MUSE_MODE_IDLE && mode != MUSE_MODE_SPEAKING)) return;
+    if (v == s_seen || (mode != MUSE_MODE_IDLE && !speaking)) return;
     s_seen = v;
     if (!s_buf) s_buf = heap_caps_malloc(REPLY_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_buf) return;
     muse_hatch_last_reply(s_buf, REPLY_MAX);
     if (!s_buf[0]) return;
+    live = false;
     size_t n = strlen(s_buf);
     lv_label_set_text(s_text, s_buf);
     lv_obj_set_style_text_font(s_text, bui_font(n < 160 ? BUI_TITLE : BUI_HEADLINE), 0);
     lv_obj_set_style_text_align(s_text, n < 160 ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_LEFT, 0);
     lv_obj_set_style_text_color(s_text, lv_color_white(), 0);
     place_text();
-    open_card();
-    if (mode == MUSE_MODE_SPEAKING) {
-        lv_obj_add_flag(s_actions, LV_OBJ_FLAG_HIDDEN);   /* Reply and Clear once it's done */
-        lv_label_set_text(s_title, "SPEAKING");
-    }
+    if (!shown) open_card();   /* a typed turn's reply, or one that came while away */
+    if (speaking) lv_obj_add_flag(s_actions, LV_OBJ_FLAG_HIDDEN);   /* Reply and Clear once it's done */
 }
 
 /* ---- the keyboard ---- */
