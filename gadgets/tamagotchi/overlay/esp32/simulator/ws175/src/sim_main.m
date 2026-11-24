@@ -40,6 +40,7 @@ void sim_board_boot(void);
 void sim_board_set_calibration(size_t int_free, size_t psram_free, bool on);
 void sim_heap_configure(size_t int_total, size_t psram_total, size_t int_largest);
 void sim_print_status(void);
+void sim_ble_set_enabled(bool on);
 extern bool g_sim_stdin_quits;
 
 static char **s_argv;
@@ -683,6 +684,8 @@ static void usage(void)
          "  --fast                no board-speed throttling of the panel link\n"
          "  --cpu X               slow LVGL's drawing X times (the S3's CPU)\n"
          "  --no-panel            no control panel window\n"
+         "  --ble / --no-ble      Link's setup on the Mac's Bluetooth, so the Muse app can pair\n"
+         "                        (default: on with a window, off headless; off, sim.ble=... drives it)\n"
          "  --no-calibrate        don't set aside the radios' share of the heap\n"
          "  --free-int KB         internal RAM free at calibration (default 13: ~21 KB idle, as the board)\n"
          "  --free-psram KB       PSRAM free at calibration (default 2850: ~590 KB with Maps open, as the board)\n"
@@ -709,6 +712,7 @@ int main(int argc, char **argv)
     s_argv = argv;
     setvbuf(stdout, NULL, _IOLBF, 0);
     bool headless = false, no_panel = false, fresh = false, calibrate = true;
+    int ble = -1;   /* the Mac's Bluetooth for Link's GATT server: on with a window, off headless */
     const char *script = NULL, *shot = NULL;
     long run_ms = 0;
     double free_int = 13, free_psram = 2850;
@@ -747,7 +751,8 @@ int main(int argc, char **argv)
         { "fast", no_argument, NULL, 'f' }, { "cpu", required_argument, NULL, 'c' },
         { "no-panel", no_argument, NULL, 'P' }, { "no-calibrate", no_argument, NULL, 'C' },
         { "free-int", required_argument, NULL, 'i' }, { "free-psram", required_argument, NULL, 'p' },
-        { "largest", required_argument, NULL, 'l' }, { "help", no_argument, NULL, 'h' }, { 0 }
+        { "largest", required_argument, NULL, 'l' }, { "help", no_argument, NULL, 'h' },
+        { "ble", no_argument, NULL, 'B' }, { "no-ble", no_argument, NULL, 'N' }, { 0 }
     };
     int c;
     while ((c = getopt_long(argc, argv, "h", opts, NULL)) != -1) {
@@ -767,10 +772,13 @@ int main(int argc, char **argv)
         case 'i': free_int = atof(optarg); break;
         case 'p': free_psram = atof(optarg); break;
         case 'l': largest = atol(optarg); break;
+        case 'B': ble = 1; break;
+        case 'N': ble = 0; break;
         default: usage(); return c == 'h' ? 0 : 2;
         }
     }
     g_sim.headless = headless;
+    sim_ble_set_enabled(ble < 0 ? !headless : ble);
     mkdirs(g_sim.state_dir);
     mkdirs(g_sim.sd_dir);
     if (fresh) {
@@ -778,6 +786,10 @@ int main(int argc, char **argv)
         snprintf(p, sizeof(p), "%s/nvs.txt", g_sim.state_dir);
         unlink(p);
         snprintf(p, sizeof(p), "%s/wifi.txt", g_sim.state_dir);
+        unlink(p);
+        snprintf(p, sizeof(p), "%s/link_secrets.txt", g_sim.state_dir);
+        unlink(p);
+        snprintf(p, sizeof(p), "%s/link_aps.txt", g_sim.state_dir);
         unlink(p);
     }
     fprintf(stderr, "Muse 1.75 simulator: card %s, state %s%s\n", g_sim.sd_dir, g_sim.state_dir,

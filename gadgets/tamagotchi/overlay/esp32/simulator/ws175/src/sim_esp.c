@@ -1,7 +1,7 @@
 /*
  * ESP-IDF system services on the host: logging, errors, time and the RTC,
  * esp_timer, randomness, the app description, power management and sleep
- * (accepted, nothing to do), base64.
+ * (accepted, nothing to do).
  */
 #include <errno.h>
 #include <pthread.h>
@@ -26,7 +26,6 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
-#include "mbedtls/base64.h"
 #include "sim.h"
 
 sim_state_t g_sim;
@@ -217,11 +216,39 @@ void esp_fill_random(void *buf, size_t len)
     arc4random_buf(buf, len);
 }
 
-/* The board's own MAC (MuseGadget-614BE0), so names derived from it match. */
-static const uint8_t s_mac[6] = { 0x44, 0xbd, 0x8d, 0x61, 0x4b, 0xe0 };
+/*
+ * The simulator's own MAC, never the board's (MuseGadget-614BE0): made up the
+ * first time a state directory is used and kept in it (sim_mac.txt), so Link
+ * pairs the simulator as a gadget of its own (MuseGadget-XXXXXX from its last
+ * three octets, homelink-xxxxxx to Muse) and keeps that identity across
+ * restarts. A locally administered unicast address, as a virtual NIC's.
+ */
+static uint8_t s_mac[6];
+static pthread_once_t s_mac_once = PTHREAD_ONCE_INIT;
+
+static void mac_load(void)
+{
+    char p[1100];
+    snprintf(p, sizeof(p), "%s/sim_mac.txt", g_sim.state_dir);
+    unsigned v[6];
+    FILE *f = fopen(p, "r");
+    if (f && fscanf(f, "%x:%x:%x:%x:%x:%x", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6) {
+        for (int i = 0; i < 6; i++) s_mac[i] = (uint8_t)v[i];
+    } else {
+        arc4random_buf(s_mac, sizeof(s_mac));
+        s_mac[0] = (uint8_t)((s_mac[0] & 0xfc) | 0x02);
+        FILE *w = fopen(p, "w");
+        if (w) {
+            fprintf(w, "%02x:%02x:%02x:%02x:%02x:%02x\n", s_mac[0], s_mac[1], s_mac[2], s_mac[3], s_mac[4], s_mac[5]);
+            fclose(w);
+        }
+    }
+    if (f) fclose(f);
+}
 
 esp_err_t esp_read_mac(uint8_t *mac, esp_mac_type_t type)
 {
+    pthread_once(&s_mac_once, mac_load);
     memcpy(mac, s_mac, 6);
     if (type == ESP_MAC_BT) mac[5] += 2;
     if (type == ESP_MAC_WIFI_SOFTAP) mac[5] += 1;
@@ -230,8 +257,7 @@ esp_err_t esp_read_mac(uint8_t *mac, esp_mac_type_t type)
 
 esp_err_t esp_efuse_mac_get_default(uint8_t *mac)
 {
-    memcpy(mac, s_mac, 6);
-    return ESP_OK;
+    return esp_read_mac(mac, ESP_MAC_BASE);
 }
 
 esp_err_t esp_wifi_get_mac(wifi_interface_t ifx, uint8_t mac[6])
@@ -413,48 +439,4 @@ bool esp_timer_is_active(esp_timer_handle_t t)
     return t->active;
 }
 
-/* ---- base64 (mbedTLS's API) ---- */
-
-static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-int mbedtls_base64_encode(unsigned char *dst, size_t dlen, size_t *olen, const unsigned char *src, size_t slen)
-{
-    size_t need = 4 * ((slen + 2) / 3) + 1;
-    if (!dst || dlen < need) {
-        *olen = need;
-        return MBEDTLS_ERR_BASE64_BUFFER_TOO_SMALL;
-    }
-    size_t o = 0;
-    for (size_t i = 0; i < slen; i += 3) {
-        uint32_t v = (uint32_t)src[i] << 16 | (i + 1 < slen ? (uint32_t)src[i + 1] << 8 : 0) |
-                     (i + 2 < slen ? src[i + 2] : 0);
-        dst[o++] = (unsigned char)B64[v >> 18 & 63];
-        dst[o++] = (unsigned char)B64[v >> 12 & 63];
-        dst[o++] = i + 1 < slen ? (unsigned char)B64[v >> 6 & 63] : '=';
-        dst[o++] = i + 2 < slen ? (unsigned char)B64[v & 63] : '=';
-    }
-    dst[o] = '\0';
-    *olen = o;
-    return 0;
-}
-
-int mbedtls_base64_decode(unsigned char *dst, size_t dlen, size_t *olen, const unsigned char *src, size_t slen)
-{
-    size_t o = 0;
-    uint32_t acc = 0;
-    int bits = 0;
-    for (size_t i = 0; i < slen; i++) {
-        const char *p = strchr(B64, src[i]);
-        if (src[i] == '=' || src[i] == '\n' || src[i] == '\r') continue;
-        if (!p) return MBEDTLS_ERR_BASE64_INVALID_CHARACTER;
-        acc = acc << 6 | (uint32_t)(p - B64);
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            if (dst && o < dlen) dst[o] = (unsigned char)(acc >> bits);
-            o++;
-        }
-    }
-    *olen = o;
-    return dst && o > dlen ? MBEDTLS_ERR_BASE64_BUFFER_TOO_SMALL : 0;
-}
+/* base64 is mbedTLS's own (TF-PSA-Crypto, linked in). */

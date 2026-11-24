@@ -2,6 +2,9 @@
 /* FreeRTOS stream buffers for the simulator (sim_rtos.c): a byte ring, any
  * number of writers and readers, with the waits FreeRTOS gives. */
 #include "freertos/FreeRTOS.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 typedef struct sim_stream *StreamBufferHandle_t;
 
@@ -15,3 +18,6 @@ BaseType_t xStreamBufferReset(StreamBufferHandle_t s);
 BaseType_t xStreamBufferIsEmpty(StreamBufferHandle_t s);
 size_t xStreamBufferSpacesAvailable(StreamBufferHandle_t s);
 size_t xStreamBufferBytesAvailable(StreamBufferHandle_t s);
+#ifdef __cplusplus
+}
+#endif

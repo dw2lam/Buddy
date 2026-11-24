@@ -380,6 +380,12 @@ static void note_title(const char *name, char *out, size_t cap)
 
 static void notes_fill(void)
 {
+    /* The page may be gone: typing a note returns to the drawer, which can
+     * close the app (and its list) before the note is saved. */
+    if (!s_notes_list || !lv_obj_is_valid(s_notes_list)) {
+        s_notes_list = NULL;
+        return;
+    }
     lv_obj_clean(s_notes_list);
     if (!card_ready(s_notes_list)) {
         return;

@@ -12,3 +12,10 @@
 #include <fcntl.h>
 #include <errno.h>
 #define closesocket close
+/* fcntl that also tells sim_tls.c a TLS socket went non-blocking (reads then
+ * return at once instead of waiting a little for data). */
+#ifdef __cplusplus
+extern "C"
+#endif
+int sim_lwip_fcntl(int fd, int cmd, int val);
+#define lwip_fcntl sim_lwip_fcntl

@@ -1,8 +1,15 @@
 /*
  * NVS in a text file (state/nvs.txt), so settings survive a restart as they do
- * in the board's flash. Secrets never reach the file: keys that hold a token
+ * in the board's flash. Secrets never reach that file: keys that hold a token
  * or a password ("token", "pass", "psk", "secret") are kept in memory only, so
- * an SDK token given to the simulator lasts until it quits.
+ * a device token given to Muse's settings lasts until the simulator quits.
+ *
+ * The one exception is Link's own pairing (namespace "homehub", config_store.c):
+ * the device credentials the Muse app hands over when it pairs the simulator,
+ * and the Wi-Fi password it sent, have to outlive a restart, as they do in the
+ * board's flash, or every restart would be a new pairing. They go to
+ * state/link_secrets.txt, readable by your user only (0600), never to nvs.txt
+ * and never to the log. Reset pairing (or --fresh) erases them.
  */
 #include <ctype.h>
 #include <pthread.h>
@@ -10,6 +17,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "esp_log.h"
 #include "nvs.h"
@@ -40,6 +50,47 @@ static bool secret(const char *key)
     return strcasestr(key, "token") || strcasestr(key, "pass") || strcasestr(key, "psk") || strcasestr(key, "secret");
 }
 
+#define LINK_NS "homehub"   /* main/config_store.c */
+static char s_secrets_path[1100];
+
+static void write_items(FILE *f, bool secrets)
+{
+    for (int i = 0; i < s_n; i++) {
+        item_t *it = &s_items[i];
+        if (secret(it->key) != secrets || (secrets && strcmp(it->ns, LINK_NS))) continue;
+        fprintf(f, "%s|%s|%d|", it->ns, it->key, (int)it->type);
+        for (size_t j = 0; j < it->len; j++) fprintf(f, "%02x", it->data[j]);
+        fputc('\n', f);
+    }
+}
+
+/* Link's pairing secrets, readable by this user only. */
+static void save_secrets(void)
+{
+    if (!s_secrets_path[0]) return;
+    bool any = false;
+    for (int i = 0; i < s_n; i++) any |= secret(s_items[i].key) && !strcmp(s_items[i].ns, LINK_NS);
+    if (!any) {
+        unlink(s_secrets_path);
+        return;
+    }
+    char tmp[1200];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", s_secrets_path);
+    unlink(tmp);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) return;
+    fchmod(fd, 0600);
+    FILE *f = fdopen(fd, "w");
+    if (!f) {
+        close(fd);
+        return;
+    }
+    fprintf(f, "# Muse simulator: Link's pairing credentials (namespace|key|type|hex). Keep private.\n");
+    write_items(f, true);
+    fclose(f);
+    rename(tmp, s_secrets_path);
+}
+
 static void save(void)
 {
     if (!s_path[0]) return;
@@ -48,15 +99,10 @@ static void save(void)
     FILE *f = fopen(tmp, "w");
     if (!f) return;
     fprintf(f, "# Muse simulator NVS (namespace|key|type|hex). Secrets are never written here.\n");
-    for (int i = 0; i < s_n; i++) {
-        item_t *it = &s_items[i];
-        if (secret(it->key)) continue;
-        fprintf(f, "%s|%s|%d|", it->ns, it->key, (int)it->type);
-        for (size_t j = 0; j < it->len; j++) fprintf(f, "%02x", it->data[j]);
-        fputc('\n', f);
-    }
+    write_items(f, false);
     fclose(f);
     rename(tmp, s_path);
+    save_secrets();
 }
 
 static item_t *find(const char *ns, const char *key)
@@ -83,18 +129,15 @@ static void put(const char *ns, const char *key, nvs_type_t type, const void *da
     memcpy(it->data, data, len);
 }
 
-static void load(void)
+static void load_file(const char *path, bool secrets)
 {
-    if (s_loaded) return;
-    s_loaded = true;
-    snprintf(s_path, sizeof(s_path), "%s/nvs.txt", g_sim.state_dir);
-    FILE *f = fopen(s_path, "r");
+    FILE *f = fopen(path, "r");
     if (!f) return;
     char line[8192];
     while (fgets(line, sizeof(line), f)) {
         if (line[0] == '#') continue;
         char *ns = strtok(line, "|"), *key = strtok(NULL, "|"), *type = strtok(NULL, "|"), *hex = strtok(NULL, "\r\n");
-        if (!ns || !key || !type || secret(key)) continue;
+        if (!ns || !key || !type || secret(key) != secrets || (secrets && strcmp(ns, LINK_NS))) continue;
         size_t n = hex ? strlen(hex) / 2 : 0;
         uint8_t *buf = malloc(n ? n : 1);
         for (size_t i = 0; i < n; i++) {
@@ -106,6 +149,16 @@ static void load(void)
         free(buf);
     }
     fclose(f);
+}
+
+static void load(void)
+{
+    if (s_loaded) return;
+    s_loaded = true;
+    snprintf(s_path, sizeof(s_path), "%s/nvs.txt", g_sim.state_dir);
+    snprintf(s_secrets_path, sizeof(s_secrets_path), "%s/link_secrets.txt", g_sim.state_dir);
+    load_file(s_path, false);
+    load_file(s_secrets_path, true);
 }
 
 esp_err_t nvs_flash_init(void)

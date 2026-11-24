@@ -687,13 +687,18 @@ static void go_place(int i)
 static void on_gesture(lv_event_t *e)
 {
     lv_dir_t d = lv_indev_get_gesture_dir(lv_indev_active());
-    /* Between places (the app closes from the bottom edge or the back arrow). */
+    /* Between places; right on the first one goes back. */
     if (d == LV_DIR_LEFT && s_cur + 1 < s_nplaces) {
         go_place(s_cur + 1);
         lv_event_stop_bubbling(e);
     } else if (d == LV_DIR_RIGHT && s_cur > 0) {
         go_place(s_cur - 1);
         lv_event_stop_bubbling(e);
+    } else if (d == LV_DIR_RIGHT) {
+        /* On the first place, back to the apps, as in every other app. */
+        lv_indev_wait_release(lv_indev_active());
+        lv_event_stop_bubbling(e);
+        bui_nav_pop();
     }
 }
 

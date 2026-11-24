@@ -67,6 +67,10 @@ bool esp_http_client_is_complete_data_received(esp_http_client_handle_t c);
 bool esp_http_client_is_chunked_response(esp_http_client_handle_t c);
 esp_err_t esp_http_client_set_header(esp_http_client_handle_t c, const char *key, const char *value);
 esp_err_t esp_http_client_set_url(esp_http_client_handle_t c, const char *url);
+esp_err_t esp_http_client_get_url(esp_http_client_handle_t c, char *url, const int len);
+esp_err_t esp_http_client_delete_header(esp_http_client_handle_t c, const char *key);
+/* Redirects are libcurl's (followed, Authorization dropped across hosts), so this only says yes. */
+esp_err_t esp_http_client_set_redirection(esp_http_client_handle_t c);
 esp_err_t esp_http_client_set_method(esp_http_client_handle_t c, esp_http_client_method_t m);
 esp_err_t esp_http_client_set_post_field(esp_http_client_handle_t c, const char *data, int len);
 esp_err_t esp_http_client_close(esp_http_client_handle_t c);

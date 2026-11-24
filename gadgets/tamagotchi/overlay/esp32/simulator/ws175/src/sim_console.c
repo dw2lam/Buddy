@@ -269,6 +269,7 @@ static const char HELP[] =
     "  sim.talk=MS                         hold BOOT while the mic hears a voice\n"
     "  sim.mic=0..1  sim.speaker=0|1 (Mac audio out, default 0)\n"
     "  sim.tilt=ROLL,PITCH (deg)  sim.shake  sim.nudge\n"
+    "  sim.type=TEXT  sim.key=return|backspace|left|right   into the text field on screen\n"
     "  sim.touch=X,Y,1|0  sim.tap=X,Y  sim.hold=X,Y[,MS]  sim.swipe=X1,Y1,X2,Y2[,MS]\n"
     "  sim.path=X,Y;X,Y;...  sim.pinch=SCALE\n"
     "  sim.speed=board|fast  sim.cpu=X  sim.perf (cost a frame since the last)\n"
@@ -279,6 +280,8 @@ static const char HELP[] =
     "  sim.baud=RATE  sim.replay=FILE  sim.replayspeed=M/S (0: a point a second)  sim.replayrate=PTS/S\n"
     "  sim.replayloop=0|1  sim.replayseek=N\n"
     "  sim.agent=0|1  sim.reply=TEXT  sim.replydelay=MS\n"
+    "  sim.ble=connect|disconnect  sim.ble.mtu=N  sim.ble.sub=0|1  sim.ble.write=HEX  sim.ble.read\n"
+    "                                      a virtual phone on Link's setup (--no-ble; notifications: @ble.notify)\n"
     "  sim.airplay=play|pause|stop|art:PATH.jpg|noart (Music open, AirPlay on)\n"
     "  sim.calibrate=INT_KB,PSRAM_KB  sim.largest=BYTES\n"
     "  sim.power=on (after a power-off)  sim.scale=1|actual|2  sim.panel  sim.winshot=PATH.png\n";
@@ -372,6 +375,13 @@ bool sim_command(const char *raw)
         g_sim.nudge_until_us = sim_uptime_us() + 600000;
     } else if (!strcmp(k, "touch") && sscanf(v, "%d,%d,%d", &x, &y, &ms) == 3) {
         sim_touch_set(ms != 0, x, y);
+    } else if (!strcmp(k, "type")) {
+        /* Into the text field on screen, as the Mac keyboard types. */
+        printf("@sim %s\n", sim_text_key(SIM_KEY_TEXT, v) ? "ok typed" : "error no text field");
+    } else if (!strcmp(k, "key")) {
+        int key = !strcmp(v, "return") ? SIM_KEY_RETURN : !strcmp(v, "backspace") ? SIM_KEY_BACKSPACE
+                : !strcmp(v, "left") ? SIM_KEY_LEFT : !strcmp(v, "right") ? SIM_KEY_RIGHT : -1;
+        printf("@sim %s\n", key >= 0 && sim_text_key(key, NULL) ? "ok key" : "error no text field or key");
     } else if (!strcmp(k, "tap") && sscanf(v, "%d,%d", &x, &y) == 2) {
         gesture_t *g = calloc(1, sizeof(*g));
         *g = (gesture_t){ x, y, x, y, 60, 1, NULL };
@@ -461,6 +471,17 @@ bool sim_command(const char *raw)
         g_sim.gps_replay_pos = atoi(v);
     } else if (!strcmp(k, "replydelay")) {
         g_sim.agent_delay_ms = atoi(v);
+    } else if (!strncmp(k, "ble", 3) && (!k[3] || k[3] == '.')) {
+        /* The virtual phone on Link's GATT server (sim_ble.m), with --no-ble. */
+        bool sim_ble_console(const char *key, const char *v, char *res, size_t cap);
+        char full[64], res[160] = "";
+        snprintf(full, sizeof(full), "sim.%s", k);
+        if (!sim_ble_console(full, v, res, sizeof(res))) snprintf(res, sizeof(res), "unknown %s (sim.help)", k);
+        if (res[0]) {
+            printf("@sim error: %s\n", res);
+            fflush(stdout);
+            return true;
+        }
     } else if (!strcmp(k, "airplay")) {
         sim_airplay_cmd(v);
     } else if (!strcmp(k, "agent")) {

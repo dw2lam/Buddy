@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>Muse Simulator</string>
+    <key>CFBundleDisplayName</key>
+    <string>Muse Simulator</string>
+    <key>CFBundleIdentifier</key>
+    <string>local.buddy.muse-simulator</string>
+    <key>CFBundleExecutable</key>
+    <string>muse_sim_175</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleVersion</key>
+    <string>@PROJECT_VERSION@</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@PROJECT_VERSION@</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>The Muse app on your phone finds and pairs with the simulator over Bluetooth, as it does with the board.</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>The simulator can place its GPS where your Mac is.</string>
+</dict>
+</plist>

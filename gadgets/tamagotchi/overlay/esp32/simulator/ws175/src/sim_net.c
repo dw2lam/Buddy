@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/time.h>
 
 #include "esp_http_client.h"
@@ -95,6 +96,32 @@ static void append(char **buf, size_t *len, size_t *cap, const void *data, size_
     memcpy(*buf + *len, data, n);
     *len += n;
     (*buf)[*len] = '\0';
+}
+
+esp_err_t esp_http_client_get_url(esp_http_client_handle_t c, char *url, const int len)
+{
+    if (!c || !url || len <= 0) return ESP_ERR_INVALID_ARG;
+    snprintf(url, (size_t)len, "%s", c->url);
+    return ESP_OK;
+}
+
+esp_err_t esp_http_client_delete_header(esp_http_client_handle_t c, const char *key)
+{
+    size_t kl = strlen(key);
+    struct curl_slist *kept = NULL;
+    for (struct curl_slist *h = c->headers; h; h = h->next) {
+        if (!strncasecmp(h->data, key, kl) && h->data[kl] == ':') continue;
+        kept = curl_slist_append(kept, h->data);
+    }
+    curl_slist_free_all(c->headers);
+    c->headers = kept;
+    return ESP_OK;
+}
+
+esp_err_t esp_http_client_set_redirection(esp_http_client_handle_t c)
+{
+    (void)c;
+    return ESP_OK;
 }
 
 esp_err_t esp_http_client_set_post_field(esp_http_client_handle_t c, const char *data, int len)

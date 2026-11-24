@@ -5,15 +5,35 @@
  *    keeper that joins the first saved one in range, scans that list the
  *    panel's made-up access points, "not nearby" with backoff, naps. Joined,
  *    traffic goes through the Mac (sim_net.c).
- *  - Link (muse_link_*): online whenever Wi-Fi is; the SDK token lives in
- *    memory only (MUSE_SDK_TOKEN at startup, or >sdk_token=); paired.
- *  - BLE (muse_ble_*): off; the BLE CMD key=value commands (muse_ble_command,
- *    the console's fallback) work as on the board.
- *  - Muse chat (muse_hatch_*): a stand-in, not your Muse. The real voice loop
- *    (muse_voice.c) runs against it: it "hears" the note, thinks ~1.8 s,
- *    replies with the panel's reply text and a few seconds of speech-like
- *    audio, so listening -> thinking -> speaking -> idle and the reply card
- *    run as on the board. Nothing is sent anywhere.
+ *  - Link (muse_link_*): the board's own setup, pairing and account client
+ *    (sim_link_app.c), on the Mac's Bluetooth (sim_ble.m): the Muse app pairs
+ *    the simulator as its own gadget (MuseGadget-XXXXXX from sim_mac.txt),
+ *    sends Wi-Fi (any network it names is joined, through the Mac) and device
+ *    credentials (state/link_secrets.txt, 0600), and Muse's chat then reaches
+ *    the VM with them, as on the board. Muse's hooks here forward to it. An
+ *    SDK token from MUSE_SDK_TOKEN stays in memory; >sdk_token= stores it with
+ *    Link's credentials, as the board keeps it in NVS.
+ *  - BLE (muse_ble_*): Link's setup advertising and connection, for the UI;
+ *    the BLE CMD key=value commands (muse_ble_command, the console's
+ *    fallback) work as on the board.
+ *  - Muse chat (muse_hatch_*): your real Muse when the sim has credentials
+ *    (paired with the Muse app, or a device token), else a stand-in. Paired,
+ *    the real client gets the VM from Link (muse_link_hatch_vm); with a device token (Settings > Muse > Device token,
+ *    >hatch.token=..., or MUSE_HATCH_TOKEN in the environment at startup; all
+ *    memory only) the board's own client runs: muse_chat.c,
+ *    muse_chat_session.cpp and muse_account_api.c, built with their entry
+ *    points renamed real_* (CMakeLists.txt), over the Noise core and esp_tls
+ *    on libcurl (sim_tls.c). The muse_hatch_* functions below pick a side
+ *    each time (a turn keeps the side it began on). >hatch.vm= (or
+ *    MUSE_HATCH_VM) picks a VM, and with one set a token the account API
+ *    rejects is tried as that VM's own token, as on the board;
+ *    >hatch.host= / MUSE_HATCH_HOST the server. Reply speech goes through the
+ *    same voice path as on the board (silent unless sim.speaker=1).
+ *    Without a token, the stand-in: the real voice loop (muse_voice.c) runs
+ *    against it: it "hears" the note, thinks ~1.8 s, replies with the
+ *    panel's reply text and a few seconds of speech-like audio, so
+ *    listening -> thinking -> speaking -> idle and the reply card run as on
+ *    the board. Nothing is sent anywhere.
  *  - AirPlay: a pretend sender driven by sim.airplay=... (no audio out):
  *    the Now Playing page, its cover and spectrum, through the firmware's
  *    own decoder and analyser.
@@ -40,6 +60,7 @@
 #include "muse_tts.h"
 #include "minimp3.h"
 #include "sim.h"
+#include "sim_nimble.h"
 
 static const char *TAG = "sim_link";
 
@@ -202,6 +223,45 @@ void sim_wifi_set_aps_default(void)
     memcpy(g_sim.aps, D, sizeof(D));
     if (!g_sim.home_ssid[0]) snprintf(g_sim.home_ssid, sizeof(g_sim.home_ssid), "Home");
     sim_unlock();
+    /* Networks the Muse app set up (sim_wifi_provision), back in range. */
+    char p[1100], line[64];
+    snprintf(p, sizeof(p), "%s/link_aps.txt", g_sim.state_dir);
+    FILE *f = fopen(p, "r");
+    while (f && fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = '\0';
+        if (line[0]) sim_wifi_add_ap(line, false);
+    }
+    if (f) fclose(f);
+}
+
+/* A network the simulated Wi-Fi can join: any the Muse app names is reached
+ * through the Mac, so it's put in range (and kept, in link_aps.txt). */
+void sim_wifi_add_ap(const char *ssid, bool remember)
+{
+    sim_lock();
+    bool have = false;
+    for (int i = 0; i < g_sim.n_aps; i++) have |= !strcmp(g_sim.aps[i].ssid, ssid);
+    if (!have && g_sim.n_aps < SIM_MAX_APS) {
+        sim_ap_t *ap = &g_sim.aps[g_sim.n_aps];
+        memset(ap, 0, sizeof(*ap));
+        snprintf(ap->ssid, sizeof(ap->ssid), "%s", ssid);
+        ap->rssi = -52;
+        ap->secure = true;
+        ap->channel = 6;
+        arc4random_buf(ap->bssid, sizeof(ap->bssid));
+        ap->bssid[0] = (uint8_t)((ap->bssid[0] & 0xfc) | 0x02);
+        g_sim.n_aps++;
+    }
+    sim_unlock();
+    if (!have && remember) {
+        char p[1100];
+        snprintf(p, sizeof(p), "%s/link_aps.txt", g_sim.state_dir);
+        FILE *f = fopen(p, "a");
+        if (f) {
+            fprintf(f, "%s\n", ssid);
+            fclose(f);
+        }
+    }
 }
 
 static const sim_ap_t *in_range(const char *ssid)
@@ -497,9 +557,47 @@ void muse_wifi_join_saved(const char *ssid)
     if (have) muse_link_wifi_set(ssid, pass);
 }
 
-/* ======================= Link ======================= */
+/* Link's provision_v2 (sim_link_app.c): the network the phone sent becomes
+ * the first saved one and is joined, as wifi_mgr_connect() would. */
+bool sim_wifi_provision(const char *ssid, const char *pass, int timeout_ms)
+{
+    if (!g_sim.wifi_radio) return false;
+    sim_wifi_add_ap(ssid, true);
+    muse_settings_set_wifi_on(true);
+    muse_link_wifi_set(ssid, pass);
+    int64_t until = sim_uptime_us() + (int64_t)timeout_ms * 1000;
+    while (sim_uptime_us() < until) {
+        pthread_mutex_lock(&s_wlock);
+        bool ok = s_connected && !strcmp(s_joined, ssid);
+        pthread_mutex_unlock(&s_wlock);
+        if (ok) return true;
+        sim_sleep_us(100000);
+    }
+    return false;
+}
 
-static char *s_token;   /* memory only */
+/* ======================= Link ======================= */
+/*
+ * Link itself runs in sim_link_app.c (the board's pairing, identity, config
+ * store and account client): these are Muse's hooks into it. Its state is
+ * what the board's LED would show; once paired, Online/Offline follows Wi-Fi.
+ */
+bool sim_link_hatch_linked(void);
+bool sim_link_hatch_vm(const char *want_vm, char *vm_id, size_t id_cap, char *vm_name, size_t name_cap, char **vm_cred);
+bool sim_link_talk_press(void);
+void sim_link_reset_setup(void);
+bool sim_link_ble_started(void);
+bool sim_link_ble_connected(void);
+bool sim_link_ble_advertising(void);
+bool sim_link_sdk_token_set(const char *value);
+const char *sim_link_sdk_token(void);
+bool sim_link_sdk_token_changed(void);
+const char *sim_link_ble_name(void);
+void sim_link_app_start(void);
+bool sim_link_started(void);
+
+static char *s_token;   /* MUSE_SDK_TOKEN: memory only */
+static volatile muse_link_state_t s_link_state = MUSE_LINK_BOOT;
 
 void sim_link_init(void)
 {
@@ -508,34 +606,52 @@ void sim_link_init(void)
         s_token = strdup(t);
         ESP_LOGI(TAG, "SDK token from MUSE_SDK_TOKEN (kept in memory only)");
     }
+    sim_link_app_start();
 }
 
-muse_link_state_t muse_link_state(void) { return s_connected ? MUSE_LINK_ONLINE : MUSE_LINK_OFFLINE; }
-void muse_link_set_state(muse_link_state_t st) { (void)st; }
+void sim_link_state_changed(void) { muse_state_poke(); }
+
+muse_link_state_t muse_link_state(void)
+{
+    muse_link_state_t st = s_link_state;
+    if ((st == MUSE_LINK_ONLINE || st == MUSE_LINK_OFFLINE) && sim_link_hatch_linked()) {
+        return s_connected && g_sim.net_online ? MUSE_LINK_ONLINE : MUSE_LINK_OFFLINE;
+    }
+    return st;
+}
+
+void muse_link_set_state(muse_link_state_t st)
+{
+    if (st == s_link_state) return;
+    s_link_state = st;
+    if (st == MUSE_LINK_CONFIRM) muse_state_poke();   /* keep the screen awake for the prompt */
+}
+
 void muse_link_register(const muse_link_ops_t *ops) { (void)ops; }
 
 const char *muse_link_state_name(muse_link_state_t st)
 {
-    static const char *const N[] = { "Starting", "Not paired", "Pairing", "Confirm", "Connecting", "Online", "Offline", "Error" };
+    static const char *const N[] = { "Starting", "Ready to pair", "App connected", "Confirm pairing",
+                                     "Connecting", "Online", "Offline", "Error" };
     return (unsigned)st < 8 ? N[st] : "?";
 }
 
-bool muse_link_hatch_linked(void) { return true; }
-const char *muse_link_sdk_token(void) { return s_token; }
-
-bool muse_link_sdk_token_set(const char *token)
+/* Paired, as Muse sees it (it starts voice once this is true). Also with a
+ * device token, and with the Mac's Bluetooth off for the simulator (--no-ble,
+ * headless), where the stand-in plays the paired account as it always has. */
+bool muse_link_hatch_linked(void)
 {
-    if (!token || strncmp(token, "mgst_", 5)) return false;
-    free(s_token);
-    s_token = strdup(token);
-    ESP_LOGI(TAG, "SDK token set (memory only, gone when the simulator quits)");
-    return true;
+    return sim_link_hatch_linked() || muse_settings_hatch_token_len() > 0 || !sim_ble_enabled();
 }
+const char *muse_link_sdk_token(void) { return s_token ? s_token : sim_link_sdk_token(); }
 
-bool muse_link_sdk_token_changed(void) { return false; }
-bool muse_link_talk_press(void) { return false; }
-void muse_link_reset_setup(void) { ESP_LOGI(TAG, "Link setup reset (simulated: nothing to forget)"); }
-bool muse_link_ble_started(void) { return false; }
+/* As the board: stored with Link's settings (state/link_secrets.txt, 0600), used from the next pairing. */
+bool muse_link_sdk_token_set(const char *value) { return sim_link_sdk_token_set(value); }
+
+bool muse_link_sdk_token_changed(void) { return sim_link_sdk_token_changed(); }
+bool muse_link_talk_press(void) { return sim_link_talk_press(); }
+void muse_link_reset_setup(void) { sim_link_reset_setup(); }
+bool muse_link_ble_started(void) { return sim_link_ble_started(); }
 bool muse_link_req_ready(void) { return false; }
 bool muse_link_req_send(int64_t id, const void *d, size_t n, bool end, int w) { (void)id; (void)d; (void)n; (void)end; (void)w; return false; }
 void muse_link_req_cancel(int64_t id) { (void)id; }
@@ -593,8 +709,9 @@ void muse_ble_forget_all(void) {}
 void muse_ble_status(muse_ble_status_t *out)
 {
     memset(out, 0, sizeof(*out));
-    out->state = MUSE_BLE_OFF;
-    snprintf(out->name, sizeof(out->name), "MuseGadget-614BE0");
+    out->state = sim_link_ble_connected() ? MUSE_BLE_CONNECTED
+                 : sim_link_ble_advertising() ? MUSE_BLE_ADVERTISING : MUSE_BLE_OFF;
+    snprintf(out->name, sizeof(out->name), "%s", sim_link_ble_name());   /* the simulator's own (sim_mac.txt) */
 }
 
 int muse_ble_status_json(char *out, size_t len)
@@ -636,6 +753,13 @@ void muse_ble_command(char *cmd)
     } else if (!strcmp(cmd, "wifi.forget")) {
         if (v[0]) muse_wifi_forget(v);
         else muse_settings_set_wifi("", "");
+    } else if (!strcmp(cmd, "hatch.host")) {
+        muse_settings_set_hatch_host(v);
+    } else if (!strcmp(cmd, "hatch.vm")) {
+        muse_settings_set_hatch_vm(v);
+    } else if (!strcmp(cmd, "hatch.token") || !strcmp(cmd, "hatch.token+")) {
+        /* Memory only (sim_nvs.c); empty clears it and the stand-in answers again. */
+        if (muse_settings_set_hatch_token(v, cmd[11] == '+') != ESP_OK) res = "error: token too long";
     } else if (!strcmp(cmd, "hatch.test")) {
         muse_hatch_test();
     } else if (!strcmp(cmd, "tts.key")) {
@@ -654,8 +778,6 @@ void muse_ble_command(char *cmd)
         muse_settings_set_brightness(n);
     } else if (!strcmp(cmd, "sleep") && parse_int(v, 0, 3600, &n)) {
         muse_settings_set_sleep_s(n);
-    } else if (!strncmp(cmd, "hatch.", 6)) {
-        res = "error: Muse's account isn't simulated";
     } else {
         res = "error: unknown command or bad value";
     }
@@ -687,13 +809,13 @@ static bool hatch_ready(void)
     return s_connected && g_sim.net_online && g_sim.agent_online;
 }
 
-void muse_hatch_start(void) { ESP_LOGI("muse_chat", "Muse stand-in: replies come from the simulator, not your Muse"); }
-bool muse_hatch_ready(void) { return hatch_ready(); }
-void muse_hatch_test(void) {}
-void muse_hatch_config_changed(void) {}
-void muse_hatch_set_resting(bool r) { (void)r; }
+static void stand_hatch_start(void) { ESP_LOGI("muse_chat", "Muse stand-in: replies come from the simulator, not your Muse"); }
+static bool stand_hatch_ready(void) { return hatch_ready(); }
+static void stand_hatch_test(void) {}
+static void stand_hatch_config_changed(void) {}
+static void stand_hatch_set_resting(bool r) { (void)r; }
 
-void muse_hatch_status(muse_hatch_status_t *out)
+static void stand_hatch_status(muse_hatch_status_t *out)
 {
     memset(out, 0, sizeof(*out));
     out->state = !s_connected ? MUSE_HATCH_OFFLINE : hatch_ready() ? MUSE_HATCH_REACHABLE : MUSE_HATCH_UNREACHABLE;
@@ -701,7 +823,7 @@ void muse_hatch_status(muse_hatch_status_t *out)
     snprintf(out->vm_id, sizeof(out->vm_id), "sim-vm");
 }
 
-const char *muse_hatch_state_name(muse_hatch_state_t st)
+static const char *stand_hatch_state_name(muse_hatch_state_t st)
 {
     static const char *const N[] = { "Not set up", "Offline", "Not tested", "Testing", "Connected", "Can't reach" };
     return (unsigned)st < 6 ? N[st] : "?";
@@ -718,9 +840,9 @@ static void begin(bool text, const char *heard)
     pthread_mutex_unlock(&s_hlock);
 }
 
-void muse_hatch_turn_begin(void) { begin(false, NULL); }
+static void stand_hatch_turn_begin(void) { begin(false, NULL); }
 
-void muse_hatch_turn_audio(const int16_t *pcm, size_t frames)
+static void stand_hatch_turn_audio(const int16_t *pcm, size_t frames)
 {
     (void)pcm;
     pthread_mutex_lock(&s_hlock);
@@ -728,10 +850,10 @@ void muse_hatch_turn_audio(const int16_t *pcm, size_t frames)
     pthread_mutex_unlock(&s_hlock);
 }
 
-size_t muse_hatch_turn_audio_wait(const int16_t *pcm, size_t frames, int wait_ms)
+static size_t stand_hatch_turn_audio_wait(const int16_t *pcm, size_t frames, int wait_ms)
 {
     (void)wait_ms;
-    muse_hatch_turn_audio(pcm, frames);
+    stand_hatch_turn_audio(pcm, frames);
     return frames;
 }
 
@@ -832,14 +954,14 @@ static void finish_turn(void)
     s_t.t_end = sim_uptime_us();
 }
 
-void muse_hatch_turn_end(void)
+static void stand_hatch_turn_end(void)
 {
     pthread_mutex_lock(&s_hlock);
     if (s_t.phase == T_RECORDING) finish_turn();
     pthread_mutex_unlock(&s_hlock);
 }
 
-void muse_hatch_turn_cancel(void)
+static void stand_hatch_turn_cancel(void)
 {
     muse_tts_cancel();
     pthread_mutex_lock(&s_hlock);
@@ -848,7 +970,7 @@ void muse_hatch_turn_cancel(void)
     pthread_mutex_unlock(&s_hlock);
 }
 
-muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
+static muse_hatch_ev_t stand_hatch_turn_event(char *text, size_t cap)
 {
     muse_hatch_ev_t ev = MUSE_HATCH_EV_NONE;
     pthread_mutex_lock(&s_hlock);
@@ -886,7 +1008,7 @@ muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
     return ev;
 }
 
-size_t muse_hatch_turn_read(int16_t *pcm, size_t frames, int wait_ms)
+static size_t stand_hatch_turn_read(int16_t *pcm, size_t frames, int wait_ms)
 {
     pthread_mutex_lock(&s_hlock);
     size_t n = 0;
@@ -915,9 +1037,9 @@ size_t muse_hatch_turn_read(int16_t *pcm, size_t frames, int wait_ms)
     return n;
 }
 
-bool muse_chat_turn_busy(void) { return false; }
+static bool stand_chat_turn_busy(void) { return false; }
 
-float muse_chat_turn_progress(size_t played)
+static float stand_chat_turn_progress(size_t played)
 {
     (void)played;
     pthread_mutex_lock(&s_hlock);
@@ -927,7 +1049,7 @@ float muse_chat_turn_progress(size_t played)
     return f;
 }
 
-bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
+static bool stand_hatch_turn_caption(size_t played, char *out, size_t cap)
 {
     (void)played;
     pthread_mutex_lock(&s_hlock);
@@ -937,14 +1059,14 @@ bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
     return have;
 }
 
-size_t muse_hatch_mp3_selftest(int16_t **pcm)
+static size_t stand_hatch_mp3_selftest(int16_t **pcm)
 {
     *pcm = NULL;
     return 0;
 }
 
 /* A typed message, from the screen's keyboard: a voice-style turn. */
-void muse_hatch_say(char *text)
+static void stand_hatch_say(char *text)
 {
     begin(true, text);
     pthread_mutex_lock(&s_hlock);
@@ -955,7 +1077,7 @@ void muse_hatch_say(char *text)
 }
 
 /* ">chat=": the reply goes back on the console, as tools/muse/chat.py reads it. */
-void muse_hatch_text_turn(char *text)
+static void stand_hatch_text_turn(char *text)
 {
     sim_lock();
     char reply[512];
@@ -969,15 +1091,223 @@ void muse_hatch_text_turn(char *text)
     heap_caps_free(text);   /* the firmware's allocation */
 }
 
-void muse_hatch_text_cancel(void) {}
+static void stand_hatch_text_cancel(void) {}
 
-uint32_t muse_hatch_last_reply(char *out, size_t cap)
+static uint32_t stand_hatch_last_reply(char *out, size_t cap)
 {
     pthread_mutex_lock(&s_hlock);
     if (out && cap) snprintf(out, cap, "%s", s_last);
     uint32_t v = s_last_ver;
     pthread_mutex_unlock(&s_hlock);
     return v;
+}
+
+/* ======================= Muse chat: real or stand-in ======================= */
+/*
+ * The real client (muse_chat.c, muse_chat_session.cpp, muse_account_api.c,
+ * compiled with their entry points renamed real_*, see CMakeLists.txt) runs
+ * whenever it has credentials: a device token (Settings > Muse > Device token,
+ * >hatch.token=, or MUSE_HATCH_TOKEN at startup) or, once the sim pairs, Link's
+ * account (sim_real_link_linked). Without them the stand-in above answers.
+ * A turn keeps the side it began on, even if the token changes mid-turn.
+ */
+#include "muse_account_api.h"
+
+void real_muse_hatch_start(void);
+bool real_muse_hatch_ready(void);
+void real_muse_hatch_test(void);
+void real_muse_hatch_config_changed(void);
+void real_muse_hatch_set_resting(bool resting);
+void real_muse_hatch_status(muse_hatch_status_t *out);
+const char *real_muse_hatch_state_name(muse_hatch_state_t st);
+void real_muse_hatch_turn_begin(void);
+void real_muse_hatch_turn_audio(const int16_t *pcm, size_t frames);
+size_t real_muse_hatch_turn_audio_wait(const int16_t *pcm, size_t frames, int wait_ms);
+void real_muse_hatch_turn_end(void);
+void real_muse_hatch_turn_cancel(void);
+muse_hatch_ev_t real_muse_hatch_turn_event(char *text, size_t cap);
+size_t real_muse_hatch_turn_read(int16_t *pcm, size_t frames, int wait_ms);
+bool real_muse_chat_turn_busy(void);
+float real_muse_chat_turn_progress(size_t played);
+bool real_muse_hatch_turn_caption(size_t played, char *out, size_t cap);
+size_t real_muse_hatch_mp3_selftest(int16_t **pcm);
+void real_muse_hatch_say(char *text);
+void real_muse_hatch_text_turn(char *text);
+void real_muse_hatch_text_cancel(void);
+uint32_t real_muse_hatch_last_reply(char *out, size_t cap);
+
+/* Link's Muse account, as the real client sees it: once the Muse app has paired the simulator. */
+bool sim_real_link_linked(void) { return sim_link_hatch_linked(); }
+bool sim_real_link_vm(const char *want_vm, char *vm_id, size_t id_cap, char *vm_name, size_t name_cap, char **vm_cred)
+{
+    return sim_link_hatch_vm(want_vm, vm_id, id_cap, vm_name, name_cap, vm_cred);
+}
+
+static bool real_on(void) { return muse_settings_hatch_token_len() > 0 || sim_real_link_linked(); }
+
+static volatile bool s_turn_real;   /* the side the current voice/say turn runs on */
+static volatile bool s_text_real;   /* the side the current typed (console) turn runs on */
+
+void muse_hatch_start(void)
+{
+    /* Secrets from the environment stay in memory (sim_nvs keeps "token" keys there). */
+    const char *t = getenv("MUSE_HATCH_TOKEN");
+    if (t && t[0] && muse_settings_set_hatch_token(t, false) == ESP_OK) {
+        ESP_LOGI("muse_chat", "device token from MUSE_HATCH_TOKEN (kept in memory only)");
+    }
+    const char *vm = getenv("MUSE_HATCH_VM");
+    if (vm && vm[0]) muse_settings_set_hatch_vm(vm);
+    const char *host = getenv("MUSE_HATCH_HOST");
+    if (host && host[0]) muse_settings_set_hatch_host(host);
+    stand_hatch_start();
+    real_muse_hatch_start();
+    ESP_LOGI("muse_chat", "%s", muse_settings_hatch_token_len() ? "talking to your Muse (device token set)"
+                                : sim_link_hatch_linked() ? "talking to your Muse (paired with the Muse app)"
+                                : "not paired and no device token: the stand-in answers until there is one");
+}
+
+bool muse_hatch_ready(void) { return real_on() ? real_muse_hatch_ready() : stand_hatch_ready(); }
+
+void muse_hatch_test(void)
+{
+    if (real_on()) real_muse_hatch_test();
+    else stand_hatch_test();
+}
+
+void muse_hatch_config_changed(void)
+{
+    stand_hatch_config_changed();
+    real_muse_hatch_config_changed();   /* forgets the connection and cached VM credentials */
+}
+
+void muse_hatch_set_resting(bool resting)
+{
+    stand_hatch_set_resting(resting);
+    real_muse_hatch_set_resting(resting);
+}
+
+void muse_hatch_status(muse_hatch_status_t *out)
+{
+    if (real_on()) {
+        real_muse_hatch_status(out);
+    } else if (sim_ble_enabled() && sim_link_started()) {
+        /* As an unpaired board: the face shows the name to pick in the Muse
+         * app. The stand-in still answers a press. */
+        stand_hatch_status(out);
+        out->state = MUSE_HATCH_NOT_SET;
+        snprintf(out->detail, sizeof(out->detail), "Pair in the Muse app");
+    } else {
+        stand_hatch_status(out);
+    }
+}
+
+const char *muse_hatch_state_name(muse_hatch_state_t st)
+{
+    return real_on() ? real_muse_hatch_state_name(st) : stand_hatch_state_name(st);
+}
+
+void muse_hatch_turn_begin(void)
+{
+    s_turn_real = real_on();
+    if (s_turn_real) real_muse_hatch_turn_begin();
+    else stand_hatch_turn_begin();
+}
+
+void muse_hatch_turn_audio(const int16_t *pcm, size_t frames)
+{
+    if (s_turn_real) real_muse_hatch_turn_audio(pcm, frames);
+    else stand_hatch_turn_audio(pcm, frames);
+}
+
+size_t muse_hatch_turn_audio_wait(const int16_t *pcm, size_t frames, int wait_ms)
+{
+    return s_turn_real ? real_muse_hatch_turn_audio_wait(pcm, frames, wait_ms)
+                       : stand_hatch_turn_audio_wait(pcm, frames, wait_ms);
+}
+
+void muse_hatch_turn_end(void)
+{
+    if (s_turn_real) real_muse_hatch_turn_end();
+    else stand_hatch_turn_end();
+}
+
+void muse_hatch_turn_cancel(void)
+{
+    if (s_turn_real) real_muse_hatch_turn_cancel();
+    else stand_hatch_turn_cancel();
+}
+
+muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
+{
+    return s_turn_real ? real_muse_hatch_turn_event(text, cap) : stand_hatch_turn_event(text, cap);
+}
+
+size_t muse_hatch_turn_read(int16_t *pcm, size_t frames, int wait_ms)
+{
+    return s_turn_real ? real_muse_hatch_turn_read(pcm, frames, wait_ms) : stand_hatch_turn_read(pcm, frames, wait_ms);
+}
+
+bool muse_chat_turn_busy(void) { return s_turn_real ? real_muse_chat_turn_busy() : stand_chat_turn_busy(); }
+
+float muse_chat_turn_progress(size_t played)
+{
+    return s_turn_real ? real_muse_chat_turn_progress(played) : stand_chat_turn_progress(played);
+}
+
+bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
+{
+    return s_turn_real ? real_muse_hatch_turn_caption(played, out, cap) : stand_hatch_turn_caption(played, out, cap);
+}
+
+size_t muse_hatch_mp3_selftest(int16_t **pcm)
+{
+    return real_on() ? real_muse_hatch_mp3_selftest(pcm) : stand_hatch_mp3_selftest(pcm);
+}
+
+void muse_hatch_say(char *text)
+{
+    s_turn_real = real_on();
+    if (s_turn_real) real_muse_hatch_say(text);
+    else stand_hatch_say(text);
+}
+
+void muse_hatch_text_turn(char *text)
+{
+    s_text_real = real_on();
+    if (s_text_real) real_muse_hatch_text_turn(text);
+    else stand_hatch_text_turn(text);
+}
+
+void muse_hatch_text_cancel(void)
+{
+    if (s_text_real) real_muse_hatch_text_cancel();
+    else stand_hatch_text_cancel();
+}
+
+/* Whichever side's reply is newest; the version moves when either does. */
+uint32_t muse_hatch_last_reply(char *out, size_t cap)
+{
+    static uint32_t seen_real;
+    static bool from_real;
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+    uint32_t rv = real_muse_hatch_last_reply(NULL, 0);
+    if (rv != seen_real) {
+        seen_real = rv;
+        from_real = true;
+    }
+    uint32_t sv = stand_hatch_last_reply(NULL, 0);
+    static uint32_t seen_stand;
+    if (sv != seen_stand) {
+        seen_stand = sv;
+        from_real = false;
+    }
+    if (out && cap) {
+        if (from_real) real_muse_hatch_last_reply(out, cap);
+        else stand_hatch_last_reply(out, cap);
+    }
+    pthread_mutex_unlock(&lock);
+    return rv + sv;
 }
 
 /* ======================= AirPlay ======================= */

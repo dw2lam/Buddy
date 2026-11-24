@@ -324,6 +324,9 @@ lv_obj_t *bui_nav_push(lv_obj_t *parent, const char *title, bui_action_t on_pop,
     lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
     lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(p, LV_OBJ_FLAG_CLICKABLE);
+    /* The page keeps its swipes: bubbled on, the screen under it took a swipe
+     * right first and the page never went back. */
+    lv_obj_remove_flag(p, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_event_cb(p, on_gesture, LV_EVENT_GESTURE, NULL);
 
     lv_obj_t *h = bui_text(p, BUI_HEADLINE, t->label, title);

@@ -19,7 +19,7 @@ board.
 
 | Path | What |
 | --- | --- |
-| `simulator/run.sh` | The entry point. Assembles `.work/tamagotchi` if it's missing, then builds and runs. |
+| `simulator/run.sh` | The entry point. Assembles `.work/tamagotchi` if it's missing, then builds and runs "Muse Simulator.app". |
 | `gadgets/tamagotchi/overlay/esp32/simulator/ws175/` | Its source: `src/` (hardware stand-ins, window, panel) and `CMakeLists.txt` (which firmware files it builds). |
 | `.work/tamagotchi/esp32/simulator/build-sim/` | The build (not committed). |
 | `.work/tamagotchi/esp32/simulator/build-sim-data/` | Its microSD card (`sd/`) and settings (`state/`, the stand-in for flash). |
@@ -61,9 +61,21 @@ another settings folder, so a test doesn't change yours.
 - **Wi-Fi:** made-up networks ("Home", "Buddy-Guest"...) in range or not, set from
   the panel. Once joined, traffic goes through the Mac, so Weather, Maps search and
   routing reach the real services.
-- **Muse:** a stand-in for now. It "hears" a note, thinks, and replies with the
-  panel's reply text, so the voice screens run end to end. Pairing the simulator from
-  the Muse app as its own gadget, so it talks to your real Muse, is in progress.
+- **Muse:** real once it's paired, a stand-in until then.
+  - **Pair it like the board:** open it from `simulator/run.sh` (with a window),
+    allow Bluetooth when macOS asks, then in the Muse app go to Settings › Devices ›
+    Developer mode › Add Device. Pick `MuseGadget-XXXXXX` (the simulator's own
+    name, shown on its face) and hold BOOT briefly to confirm the code. Any network
+    you pick works, since it uses the Mac's internet.
+  - **Or with a device token:** Settings › Muse › Device token, `>hatch.token=...`,
+    or `MUSE_HATCH_TOKEN` in the environment. The token stays in memory only.
+  - **Unpaired, with no token:** a stand-in "hears" the note and replies with the
+    panel's reply text, so the voice screens still run end to end offline.
+    `--no-ble` (the default with `--headless`) keeps the stand-in ready without
+    pairing.
+  - **Its identity:** it is its own gadget. Its pairing is kept in
+    `build-sim-data/state/link_secrets.txt` (readable only by you). `--fresh`
+    forgets it, and so does Settings › Muse › Reset pairing.
 - **Audio:** recorded from a simulated mic level. Replies don't play on the Mac
   unless you turn the speaker on (`sim.speaker=1`).
 - **GPS, battery, charging, SD card, motion:** set from the panel or with `sim.*`

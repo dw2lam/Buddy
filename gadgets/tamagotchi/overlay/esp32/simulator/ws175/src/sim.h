@@ -171,6 +171,7 @@ void sim_airplay_cmd(const char *v);
 
 /* ---- Wi-Fi (sim_services.c) ---- */
 void sim_wifi_set_aps_default(void);
+void sim_wifi_add_ap(const char *ssid, bool remember);
 void sim_wifi_tick(void);
 const char *sim_wifi_state_name(void);
 

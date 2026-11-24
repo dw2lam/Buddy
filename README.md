@@ -44,8 +44,13 @@ Wi-Fi, GPS and the mic. See [simulator/README.md](simulator/README.md).
 
 ## Latest changes
 
-- **Simulator:** the case from its CAD, with working A/B/C, PWR and BOOT; trackpad
-  swipes; Mac keyboard typing; a `simulator/` entry point.
+- **Simulator:**
+  - The case from its CAD, with working A/B/C, PWR and BOOT; trackpad swipes; Mac
+    keyboard typing; a `simulator/` entry point.
+  - It pairs from the Muse app over the Mac's Bluetooth as its own gadget and talks
+    to your real Muse.
+- **Apps:** swiping right goes back from any app (it only worked from the back
+  arrow); Weather goes back from its first place; fixed a crash saving a typed note.
 - **Voice:**
   - The reply's mic records on a tap and sends on the next (or hold and let go).
   - "RECORDING 2.4s" shows in red while the mic is on.
