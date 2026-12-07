@@ -14,6 +14,7 @@ base/       Exact upstream Muse firmware, never edited (see base/BASE.md)
 firmware/   Prebuilt base image
 gadgets/
   tamagotchi/    This gadget: base.patch and overlay/ on top of base
+hardware/   Case CAD (STEP), print files and renders
 simulator/  Run the gadget's firmware on a Mac, in a window drawn like the case
 scripts/    Set up, build, flash, save
 ```
@@ -41,6 +42,31 @@ The real firmware, built for the Mac, in a window drawn from the case's CAD:
 touch the glass with the mouse or trackpad, click or hold A, B, C, PWR and BOOT,
 and type into text fields with the keyboard. A control panel sets battery, USB,
 Wi-Fi, GPS and the mic. See [simulator/README.md](simulator/README.md).
+
+## Case and CAD
+
+![Exploded view](hardware/images/exploded.gif)
+
+The case is a clear PETG shell around the Waveshare ESP32-S3 AMOLED 1.75 board,
+the battery, the speaker and the GPS. It is 66.9 x 78.2 x 32 mm and has a silver
+MagSafe ring on the back. Everything is in [`hardware/`](hardware):
+
+| | Files |
+| --- | --- |
+| `cad/` | STEP for every printed part: `front_shell`, `back_shell`, `frame`, `button_cradle`, `button_caps` (plus a spare), `plunger_boot`, `plunger_pwr`, `bed` and `magsafe_ring` |
+| `print/` | Bambu Studio files for the X2D in PETG on Textured PEI: `buddy.gcode.3mf` (all parts, sliced), `buddy_project.3mf` (the project, with per-part supports), and `buddy_buttons` and `buddy_plungers` for reprinting the small parts |
+
+The front shell prints face up with tree supports from the build plate only.
+Hardware: 6 x M2 x 10 bolts hold the board frame, and 2 x M2 x 12 screws hold the
+back cover.
+
+| | |
+| --- | --- |
+| ![On jeans](hardware/images/jeans.jpg) | ![Back on stone](hardware/images/back_stone.jpg) |
+| ![Park table](hardware/images/park_table.jpg) | ![Standing on a ledge](hardware/images/standing_ledge.jpg) |
+| ![Exploded poster](hardware/images/exploded_poster.jpg) | ![Brutalist](hardware/images/brutalist_y2k.jpg) |
+
+![Lineup](hardware/images/lineup.jpg)
 
 ## Latest changes
 
