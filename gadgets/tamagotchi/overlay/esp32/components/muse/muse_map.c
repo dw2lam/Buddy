@@ -10,7 +10,11 @@
  * pixels, and a pan only moves them: LVGL copies each pixel once, straight
  * from the tile, with nothing put together per frame.
  *
- *   /sdcard/Maps/<name>-day.tpk, <name>-night.tpk   (the first pair found)
+ *   /sdcard/Maps/<name>-day.tpk, <name>-night.tpk
+ *
+ * A card can hold several regions (ontario-*, bayarea-*): it opens the one
+ * whose box holds where you are, else the nearest, and route packs of the
+ * same name go with it (muse_nav.c).
  */
 #include "muse_map.h"
 
@@ -38,7 +42,9 @@
 
 #define MAP_DIR "/sdcard/Maps"
 #define TILE 256
-#define SLOTS 12          /* decoded tiles kept: 1.5 MB of PSRAM while Maps is open (a view needs up to 9) */
+#define SLOTS 12          /* decoded tiles kept, at most: 1.5 MB of PSRAM while Maps is open */
+#define MIN_SLOTS 9       /* a view needs up to 9 */
+#define SLOT_RESERVE (768 * 1024)   /* PSRAM the slots leave free: a route's arena, the search */
 #define WANT_MAX 24
 #define BLOB_MAX (33 * 1024)
 
@@ -71,6 +77,7 @@ static range_t *s_ranges;
 static int s_nranges, s_zmin, s_zmax;
 static uint32_t *s_index;
 static slot_t s_slot[SLOTS];
+static int s_nslots;      /* how many got their pixels: as many as fit, MIN_SLOTS at least */
 static want_t s_want[WANT_MAX];
 static int s_nwant;
 static SemaphoreHandle_t s_lock;
@@ -170,6 +177,8 @@ static void pack_close(void)
 static uint32_t u32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint16_t u16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 
+static double s_box[4];     /* its box: south, west, north, east (0s: none open yet) */
+
 static bool pack_open(const char *path)
 {
     pack_close();
@@ -182,6 +191,7 @@ static bool pack_open(const char *path)
     }
     s_zmin = h[12];
     s_zmax = h[13];
+    for (int i = 0; i < 4; i++) s_box[i] = (int32_t)u32(h + 36 + 4 * i) / 1e6;
     s_nranges = u16(h + 14);
     uint32_t rt = u32(h + 16), io = u32(h + 20), n = u32(h + 24);
     s_ranges = heap_caps_malloc(sizeof(range_t) * s_nranges, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -207,27 +217,61 @@ static bool pack_open(const char *path)
     return true;
 }
 
-/* The first <name>-day.tpk on the card, and its night twin if there is one. */
-static bool pick_pack(bool night)
+static char s_region[48];   /* the pack's name: "ontario", "bayarea" */
+
+const char *muse_map_region(void) { return s_region; }
+
+bool muse_map_box(double box[4])
+{
+    if (!s_box[0] && !s_box[2]) return false;
+    memcpy(box, s_box, sizeof(s_box));
+    return true;
+}
+
+/* A pack's box, south, west, north, east, from its header. */
+static bool pack_box(const char *path, double box[4])
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    uint8_t h[64];
+    bool ok = fread(h, 1, 64, f) == 64 && !memcmp(h, "BTPK", 4);
+    fclose(f);
+    for (int i = 0; ok && i < 4; i++) box[i] = (int32_t)u32(h + 36 + 4 * i) / 1e6;
+    return ok;
+}
+
+/* The <name>-day.tpk for where you are: the one whose box holds it, else the
+ * nearest; the first on the card when where isn't known. And its night twin. */
+static bool pick_pack(bool night, bool have, double lat, double lon)
 {
     DIR *d = opendir(MAP_DIR);
     if (!d) return false;
-    char day[96] = "", path[128];
+    char best[sizeof(s_region)] = "", path[128];
+    double best_d = 0;
     struct dirent *e;
     while ((e = readdir(d))) {
         size_t n = strlen(e->d_name);
-        if (n > 8 && n < 80 && !strcasecmp(e->d_name + n - 8, "-day.tpk")) {
-            snprintf(day, sizeof(day), "%.*s", (int)(n - 8), e->d_name);
-            break;
+        if (n <= 8 || n >= 8 + sizeof(best) || strcasecmp(e->d_name + n - 8, "-day.tpk")) continue;
+        double dist = 1e9, box[4];
+        snprintf(path, sizeof(path), MAP_DIR "/%s", e->d_name);
+        if (have && pack_box(path, box)) {
+            bool in = lat >= box[0] && lat <= box[2] && lon >= box[1] && lon <= box[3];
+            double dy = lat - (box[0] + box[2]) / 2, dx = (lon - (box[1] + box[3]) / 2) * cos(lat * M_PI / 180);
+            dist = in ? 0 : dx * dx + dy * dy;
+        }
+        if (!best[0] || dist < best_d) {
+            snprintf(best, sizeof(best), "%.*s", (int)(n - 8), e->d_name);
+            best_d = dist;
         }
     }
     closedir(d);
-    if (!day[0]) return false;
+    if (!best[0]) return false;
+    snprintf(s_region, sizeof(s_region), "%s", best);
     if (night) {
-        snprintf(path, sizeof(path), MAP_DIR "/%s-night.tpk", day);
+        snprintf(path, sizeof(path), MAP_DIR "/%s-night.tpk", best);
         if (pack_open(path)) return true;
     }
-    snprintf(path, sizeof(path), MAP_DIR "/%s-day.tpk", day);
+    snprintf(path, sizeof(path), MAP_DIR "/%s-day.tpk", best);
     return pack_open(path);
 }
 
@@ -304,7 +348,7 @@ static bool load(int z, uint32_t x, uint32_t y, uint16_t *dst, uint8_t *blob)
 
 static slot_t *lookup(int z, uint32_t x, uint32_t y)
 {
-    for (int i = 0; i < SLOTS; i++) {
+    for (int i = 0; i < s_nslots; i++) {
         slot_t *s = &s_slot[i];
         if (s->state && s->z == z && s->x == x && s->y == y) return s;
     }
@@ -323,7 +367,7 @@ static void loader_task(void *arg)
         for (int i = 0; i < s_nwant && !slot; i++) {
             if (lookup(s_want[i].z, s_want[i].x, s_want[i].y)) continue;
             /* The least recently drawn slot not drawn this frame. */
-            for (int k = 0; k < SLOTS; k++) {
+            for (int k = 0; k < s_nslots; k++) {
                 slot_t *c = &s_slot[k];
                 if (c->state == 1 || (c->state == 2 && c->used == s_frame)) continue;   /* on screen now */
                 if (!slot || !c->state || (slot->state && c->used < slot->used)) slot = c;
@@ -371,7 +415,7 @@ static void compose(void)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_frame++;   /* under the lock: the loader never takes a slot between this and marking it drawn */
     s_nwant = 0;
-    int budget = SLOTS;   /* the ring gets what the view leaves, so they don't evict each other in turn */
+    int budget = s_nslots;   /* the ring gets what the view leaves, so they don't evict each other in turn */
     for (int ty = ty0; ty <= ty1 && ty - ty0 < 3; ty++) {
         for (int tx = tx0; tx <= tx1 && tx - tx0 < 3; tx++) {
             slot_t *s = lookup(s_z, (uint32_t)tx, (uint32_t)ty);
@@ -834,11 +878,26 @@ void muse_map_build(lv_obj_t *page)
     s_direct = s_pressed = false;
     s_zoom_dz = 0;
     s_pinch = 0;
-    const bool pack = pick_pack(s_night);
-    bool ok = pack;
-    for (int i = 0; ok && i < SLOTS; i++) {
+    /* Where you are picks the region (GPS, else the Wi-Fi fix, else the
+     * weather's place). */
+    double here_lat = 0, here_lon = 0;
+    float here_acc;
+    static buddy_weather_t wx;
+    bool have = where(&here_lat, &here_lon, &here_acc) && here_acc < 50000;
+    if (!have && buddy_weather_get(&wx) && (wx.lat || wx.lon)) {
+        here_lat = wx.lat;
+        here_lon = wx.lon;
+        have = true;
+    }
+    const bool pack = pick_pack(s_night, have, here_lat, here_lon);
+    /* Tile slots: up to SLOTS while SLOT_RESERVE stays free (a route needs
+     * room too), and never fewer than a view needs. */
+    s_nslots = 0;
+    for (int i = 0; pack && i < SLOTS; i++) {
         slot_t *sl = &s_slot[i];
-        if (!sl->px) sl->px = heap_caps_malloc(TILE * TILE * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        bool spare = heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > TILE * TILE * 2 + SLOT_RESERVE;
+        if (!sl->px && (i < MIN_SLOTS || spare)) sl->px = heap_caps_malloc(TILE * TILE * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!sl->px) break;
         sl->state = 0;
         sl->fresh = false;
         sl->dsc = (lv_image_dsc_t){
@@ -846,7 +905,18 @@ void muse_map_build(lv_obj_t *page)
             .data_size = TILE * TILE * 2,
             .data = (const uint8_t *)sl->px,
         };
-        ok = sl->px != NULL;
+        s_nslots = i + 1;
+    }
+    bool ok = pack && s_nslots >= MIN_SLOTS;
+    if (pack) {
+        ESP_LOGI(TAG, "%d tile slots, %u KB left", s_nslots, (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+    }
+    if (pack && !ok) {
+        for (int i = 0; i < SLOTS; i++) {   /* not enough for a view: give back what it got */
+            heap_caps_free(s_slot[i].px);
+            s_slot[i] = (slot_t){ 0 };
+        }
+        s_nslots = 0;
     }
     if (!s_lock) s_lock = xSemaphoreCreateMutex();
     lv_obj_set_style_bg_color(page, lv_color_hex(s_night ? 0x1c2028 : 0xf2efe9), 0);
@@ -965,7 +1035,9 @@ void muse_map_build(lv_obj_t *page)
     }
     uint32_t off, len;
     if (!find(s_z, (uint32_t)s_cx / TILE, (uint32_t)s_cy / TILE, &off, &len)) {
-        /* Not on this pack's map: its middle, at its closest zoom. */
+        /* Not on this pack's map (none on the card has here): its middle, at
+         * its closest zoom, and say so. */
+        if (here || (w.lat || w.lon)) toast("No map for where you are", 4000);
         const range_t *r = &s_ranges[s_nranges - 1];
         s_z = r->z;
         s_cx = (r->x0 + r->w / 2.0) * TILE;
@@ -1028,6 +1100,7 @@ void muse_map_close(void)
         heap_caps_free(s_slot[i].px);
         s_slot[i] = (slot_t){ 0 };
     }
+    s_nslots = 0;
     pack_close();
     memset(s_tile, 0, sizeof(s_tile));
 }

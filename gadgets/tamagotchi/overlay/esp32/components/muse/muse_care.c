@@ -8,7 +8,8 @@
  * fills red when it's sick: a red cross, brighter then). At the top, a pill
  * with a heart and how it is in a word or two, or what it made of what you
  * just did, love as a bar along its bottom. The mic steps aside meanwhile. Taps on Muse still pet it. Swipe right, or leave it for half a
- * minute, and they slide away.
+ * minute, and they slide away. Swipe left once more for Standby, the
+ * nightstand clock (muse_standby.c).
  */
 #include "muse_pet.h"
 
@@ -19,6 +20,7 @@
 #include "buddy_ui.h"
 #include "esp_timer.h"
 #include "muse_settings.h"
+#include "muse_standby.h"
 #include "muse_state.h"
 #include "muse_ui.h"
 
@@ -126,6 +128,7 @@ void muse_care_open(void)
     lv_obj_move_foreground(s_layer);
     show_name();
     muse_ui_set_swipe_enabled(false);   /* a swipe right is ours now: it closes */
+    muse_ui_face_extras_changed();      /* the face's clock and weather step aside */
     muse_care_tick();
     slide(true);
 }
@@ -138,7 +141,7 @@ static void swipes_back(lv_timer_t *t)
         if (lv_indev_get_type(in) == LV_INDEV_TYPE_POINTER && lv_indev_get_state(in) == LV_INDEV_STATE_PRESSED) return;
     }
     lv_timer_delete(t);
-    if (!s_open) muse_ui_set_swipe_enabled(true);
+    if (!s_open && !muse_standby_is_open()) muse_ui_set_swipe_enabled(true);   /* on to Standby: still its own */
 }
 
 void muse_care_close(void)
@@ -146,12 +149,31 @@ void muse_care_close(void)
     if (!s_layer || !s_open) return;
     s_open = false;
     lv_timer_create(swipes_back, 40, NULL);
+    muse_ui_face_extras_changed();
     slide(false);
 }
 
 static void on_action(lv_event_t *e)
 {
+    /* Not the lift of a swipe that began on a button (on to Standby, or away). */
+    lv_indev_t *in = lv_indev_active();
+    if (in && (lv_indev_get_gesture_dir(in) != LV_DIR_NONE || lv_indev_get_press_moved(in))) return;
     muse_care_act((int)(intptr_t)lv_event_get_user_data(e));
+}
+
+/* The pill's words; a longer line widens it, so it never runs into the heart. */
+static void set_state(const char *text)
+{
+    if (!strcmp(lv_label_get_text(s_state), text)) return;
+    lv_label_set_text(s_state, text);
+    lv_point_t sz;
+    lv_text_get_size(&sz, text, lv_obj_get_style_text_font(s_state, 0), lv_obj_get_style_text_letter_space(s_state, 0), 0,
+                     LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    int w = sz.x + 58 > PILL_W ? sz.x + 58 : PILL_W;   /* the heart's 41 px, and 17 after */
+    if (lv_obj_get_width(s_pill) != w) {
+        lv_obj_set_width(s_pill, w);
+        lv_obj_set_x(s_pill, s_cx - w / 2);
+    }
 }
 
 /* A Care button's action, tapped or from the case's buttons (muse_buttons.c). */
@@ -170,12 +192,13 @@ void muse_care_act(int i)
     muse_pet_needs_t n;
     muse_pet_needs(&n);
     const char *said = i == A_LIGHTS ? (n.lights_off ? "Goodnight" : "Good morning") : ACTIONS[i].said;
-    lv_label_set_text(s_state, said);
+    set_state(said);
     s_said_until = s_touched + SAID_US;
     muse_care_tick();
 }
 
-/* The face's own swipes: left brings Care, right sends it away. */
+/* The face's own swipes: left brings Care, right sends it away; left again
+ * goes on to Standby, the nightstand clock (muse_standby.c). */
 static void on_gesture(lv_event_t *e)
 {
     lv_indev_t *in = lv_indev_active();
@@ -183,6 +206,7 @@ static void on_gesture(lv_event_t *e)
     lv_dir_t d = lv_indev_get_gesture_dir(in);
     if (d == LV_DIR_LEFT && !s_open && muse_ui_face_idle()) muse_care_open();
     else if (d == LV_DIR_RIGHT && s_open) muse_care_close();
+    else if (d == LV_DIR_LEFT && s_open) muse_standby_open();
     (void)e;
 }
 
@@ -269,7 +293,7 @@ void muse_care_build(lv_obj_t *face)
     lv_obj_align(s_state, LV_ALIGN_CENTER, 12, -1);
     lv_obj_t *track = lv_obj_create(s_pill);
     lv_obj_remove_style_all(track);
-    lv_obj_set_size(track, PILL_W, 3);
+    lv_obj_set_size(track, lv_pct(100), 3);
     lv_obj_align(track, LV_ALIGN_BOTTOM_LEFT, 0, 0);
     lv_obj_set_style_bg_color(track, lv_color_hex(0x3a1420), 0);
     lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
@@ -307,7 +331,7 @@ void muse_care_tick(void)
     for (int i = 0; i < A_COUNT; i++) {
         if (lv_arc_get_value(s_ring[i]) != (int)v[i]) lv_arc_set_value(s_ring[i], (int)v[i]);
     }
-    int lw = (int)(PILL_W * n.love / 100);
+    int lw = (int)(lv_obj_get_width(s_pill) * n.love / 100);
     if (lv_obj_get_width(s_love) != lw) lv_obj_set_width(s_love, lw);
     /* Medicine only means something when it's sick; Clean lights up when there's a mess. */
     /* Medicine: a red cross on its own red-tinted button, brighter when it's sick. */
@@ -324,5 +348,5 @@ void muse_care_tick(void)
                    : n.fun < 25 ? "Bored"
                    : n.energy < 20 ? "Tired"
                    : n.love > 70 && n.fun > 60 ? "Happy" : "Doing fine";
-    if (strcmp(lv_label_get_text(s_state), st)) lv_label_set_text(s_state, st);
+    set_state(st);
 }

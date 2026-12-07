@@ -390,6 +390,14 @@ def ball():
     line(d, [(8, 24), (40, 24)], 2.8)
     return im
 
+def photos():
+    im, d = canvas()
+    rrect(d, 6, 9, 42, 39, 7)                                   # the picture
+    rrect(d, 9.2, 12.2, 38.8, 35.8, 4.2, OFF)
+    circle(d, 31, 18.5, 3.6)                                    # the sun
+    poly(d, [(9.2, 35.8), (9.2, 31), (18, 21.5), (26, 30), (30, 26.5), (38.8, 34), (38.8, 35.8)])
+    return im
+
 SMALL = [('speaker', speaker), ('speaker_off', speaker_off), ('mic_line', mic_line), ('power', power),
          ('wifi', wifi), ('moon', moon), ('airplay', airplay), ('aod', aod), ('torch', torch), ('sun', sun),
          ('clock', clock), ('calendar', calendar), ('cloud', cloud), ('keyboard', keyboard),
@@ -398,7 +406,7 @@ SMALL_PX = 28
 
 GLYPHS = [('mic', mic), ('notes', notes), ('music', music), ('map', maps), ('chat', chat),
           ('compass', compass), ('backtrack', backtrack), ('folder', folder), ('palette', palette),
-          ('gear', gear), ('weather', weather), ('stream', stream), ('gauge', gauge)]
+          ('gear', gear), ('weather', weather), ('stream', stream), ('gauge', gauge), ('photos', photos)]
 
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -421,7 +429,7 @@ def main():
     print('wrote', out)
     if len(sys.argv) > 1:
         # preview: each glyph on a coloured squircle, at 2x
-        cols = [0xff453a, 0xff9f0a, 0xff375f, 0x30d158, 0x5e5ce6, 0x0a84ff, 0x40c8e0, 0x636366, 0xbf5af2, 0x636366, 0x0a84ff, 0x1ed760, 0xff2d55]
+        cols = [0xff453a, 0xff9f0a, 0xff375f, 0x30d158, 0x5e5ce6, 0x0a84ff, 0x40c8e0, 0x636366, 0xbf5af2, 0x636366, 0x0a84ff, 0x1ed760, 0xff2d55, 0xffd60a]
         D = 76 * 2
         sheet = Image.new('RGB', (len(small) * (D + 16) + 16, D + 32), (0, 0, 0))
         for i, (n, im) in enumerate(small[:len(GLYPHS)]):

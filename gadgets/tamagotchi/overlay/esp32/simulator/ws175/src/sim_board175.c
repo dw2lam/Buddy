@@ -102,6 +102,7 @@ static const muse_board_t s_board = {
     .diagonal_in = 1.75f,
     .talk_button = "boot",
     .aux_button = "pwr",
+    .wake_button = "pwr",
     .talk_hint = { LV_ALIGN_CENTER, 153, 129 },
     .aux_hint = { LV_ALIGN_CENTER, 153, -129 },
     .frame_ms = 16,

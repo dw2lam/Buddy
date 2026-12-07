@@ -38,8 +38,9 @@
 #define ROUND 68
 
 static lv_obj_t *s_title;
-static lv_obj_t *s_card, *s_scroll, *s_text, *s_sheet, *s_ta, *s_actions, *s_answer, *s_mic;
+static lv_obj_t *s_card, *s_scroll, *s_text, *s_sheet, *s_ta, *s_actions, *s_answer, *s_mic, *s_keys;
 static bool s_talking;   /* the card's mic is held */
+static bool s_rec_live;  /* ... and the voice task has started recording */
 static uint32_t s_seen;
 static char *s_buf;
 
@@ -129,9 +130,11 @@ static int s_rec_shown = -1;     /* seconds shown */
 static void stop_talking(void)
 {
     s_talking = false;
+    s_rec_live = false;
     muse_input_talk_now(false);
     lv_obj_set_style_bg_color(s_mic, lv_color_hex(bui_accent()), 0);
     lv_obj_set_style_text_color(s_text, lv_color_white(), 0);
+    lv_obj_remove_state(s_keys, LV_STATE_DISABLED);
     hide_card();   /* the face shows Muse thinking; its reply comes back here */
 }
 
@@ -145,8 +148,10 @@ static void on_mic(lv_event_t *e)
             return;
         }
         s_talking = true;
+        s_rec_live = false;
         s_rec_start_us = esp_timer_get_time();
         s_rec_shown = -1;
+        lv_obj_add_state(s_keys, LV_STATE_DISABLED);   /* the keyboard waits till the note is sent */
         lv_obj_set_style_bg_color(s_mic, lv_color_hex(REC_RED), 0);
         lv_obj_set_style_text_align(s_text, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(s_text, lv_color_hex(REC_RED), 0);
@@ -161,6 +166,7 @@ static void on_mic(lv_event_t *e)
 static void on_keys(lv_event_t *e)
 {
     (void)e;
+    if (s_talking) return;   /* recording: the mic still had the card, and the note kept going */
     hide_card();
     muse_reply_compose();
 }
@@ -177,6 +183,16 @@ static void on_reply(lv_event_t *e)
     show_actions(true);
 }
 
+/* Answering, a tap off the buttons goes back to Reply and Clear: there was
+ * no way out of the mic and the keys but to talk or type. */
+static void on_card_tap(lv_event_t *e)
+{
+    (void)e;
+    lv_indev_t *in = lv_indev_active();
+    if (in && (lv_indev_get_gesture_dir(in) != LV_DIR_NONE || lv_indev_get_press_moved(in))) return;   /* a swipe */
+    if (!s_talking && !lv_obj_has_flag(s_answer, LV_OBJ_FLAG_HIDDEN)) show_actions(false);
+}
+
 void muse_reply_build(lv_obj_t *face)
 {
     s_card = lv_obj_create(face);
@@ -186,6 +202,7 @@ void muse_reply_build(lv_obj_t *face)
     lv_obj_remove_flag(s_card, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_bg_color(s_card, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(s_card, LV_OPA_COVER, 0);
+    lv_obj_add_event_cb(s_card, on_card_tap, LV_EVENT_CLICKED, NULL);
 
     s_title = bui_text(s_card, BUI_FOOTNOTE, bui_accent(), "MUSE");
     lv_obj_set_style_text_letter_space(s_title, 2, 0);
@@ -199,6 +216,7 @@ void muse_reply_build(lv_obj_t *face)
     lv_obj_set_scrollbar_mode(s_scroll, LV_SCROLLBAR_MODE_OFF);
     lv_obj_add_flag(s_scroll, LV_OBJ_FLAG_SCROLL_MOMENTUM);
     lv_obj_set_style_pad_bottom(s_scroll, 24, 0);
+    lv_obj_add_event_cb(s_scroll, on_card_tap, LV_EVENT_CLICKED, NULL);
     s_text = bui_text(s_scroll, BUI_TITLE, 0xffffff, "");
     lv_obj_set_width(s_text, TEXT_W);
     lv_label_set_long_mode(s_text, LV_LABEL_LONG_MODE_WRAP);
@@ -218,7 +236,9 @@ void muse_reply_build(lv_obj_t *face)
     lv_obj_add_flag(s_answer, LV_OBJ_FLAG_HIDDEN);
     s_mic = round_btn(s_answer, &bui_glyph_mic_line, bui_accent(), -(ROUND / 2 + 10));
     lv_obj_add_event_cb(s_mic, on_mic, LV_EVENT_ALL, NULL);
-    lv_obj_add_event_cb(round_btn(s_answer, &bui_glyph_keyboard, 0x2c2c2e, ROUND / 2 + 10), on_keys, LV_EVENT_CLICKED, NULL);
+    s_keys = round_btn(s_answer, &bui_glyph_keyboard, 0x2c2c2e, ROUND / 2 + 10);
+    lv_obj_set_style_opa(s_keys, LV_OPA_40, LV_STATE_DISABLED);
+    lv_obj_add_event_cb(s_keys, on_keys, LV_EVENT_CLICKED, NULL);
     s_seen = muse_hatch_last_reply(NULL, 0);
 }
 
@@ -226,6 +246,10 @@ void muse_reply_tick(void)
 {
     if (!s_card) return;
     muse_mode_t mode = muse_state_mode(NULL);
+    /* The note ended without a tap (the voice task's own limit, or an error):
+     * stop counting, and let the turn show as any other. */
+    if (s_talking && mode == MUSE_MODE_LISTENING) s_rec_live = true;
+    else if (s_talking && s_rec_live) stop_talking();
     if (s_talking) {
         int secs = (int)((esp_timer_get_time() - s_rec_start_us) / 1000000);
         if (secs != s_rec_shown) {

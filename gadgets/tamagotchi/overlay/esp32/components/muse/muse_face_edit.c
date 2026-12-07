@@ -72,11 +72,11 @@ static void s_theme(int i)
     muse_settings_set_font(0);
 }
 
-static int n_avatar(void) { return buddy_avatar_type_count() + 1; }
+static int n_avatar(void) { return muse_pixel_dot_avatar() + 1; }   /* the shapes, the stock Muse, then Dot */
 static const char *l_avatar(int i, char *b, size_t n)
 {
     (void)b; (void)n;
-    return i < buddy_avatar_type_count() ? buddy_avatar_type_name(i) : "Muse";
+    return i < buddy_avatar_type_count() ? buddy_avatar_type_name(i) : i == muse_pixel_dot_avatar() ? "Dot" : "Muse";
 }
 
 static int n_av_colour(void) { return bui_accent_count(); }

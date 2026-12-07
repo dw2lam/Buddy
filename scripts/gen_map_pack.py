@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """scripts/gen_map_pack.py [STAGE ...] [options]
 
-Builds the offline map pack for the round gadget: raster tiles for southern
-Ontario (London - Kitchener/Waterloo - Toronto) in a day and a night style, each
-style packed into ONE file the device reads with a single seek + read per tile.
+Builds the offline map pack for the round gadget: raster tiles for a region
+(scripts/map_regions.py: southern Ontario by default, --region bayarea for the
+San Francisco Bay Area) in a day and a night style, each style packed into ONE
+file the device reads with a single seek + read per tile.
 
 Data: an OpenStreetMap extract from Geofabrik (ontario-latest.osm.pbf), processed
 locally with osmium-tool + pyosmium. Never fetches rendered tiles from public
@@ -30,6 +31,7 @@ Setup (once):
       https://download.geofabrik.de/north-america/canada/ontario-latest.osm.pbf
 Run:
   .mapwork/venv/bin/python scripts/gen_map_pack.py all --workers 14
+  .mapwork/venv/bin/python scripts/gen_map_pack.py all --region bayarea   # needs src/norcal-latest.osm.pbf
 """
 import argparse, glob, hashlib, json, math, os, pickle, struct, subprocess, sys, time
 from multiprocessing import get_context
@@ -53,6 +55,21 @@ TILE = 256
 META = 8                                         # metatile = META x META tiles
 ATTRIBUTION = '© OpenStreetMap contributors, ODbL 1.0 (openstreetmap.org/copyright)'
 DEFAULT_VIEW = (43.6532, -79.3832, 13)           # lat, lon, zoom the app opens at
+TITLE = 'Southern Ontario (London - Kitchener/Waterloo - Toronto)'
+SRC = 'ontario-latest.osm.pbf'                   # in .mapwork/src
+WORK_SUB = 'work'                                # this region's cache folder in .mapwork
+
+
+def use_region(name):
+    """Points the constants above (and VIEWS) at a region of scripts/map_regions.py."""
+    sys.path.insert(0, HERE)
+    from map_regions import REGIONS
+    if name not in REGIONS:
+        sys.exit(f'unknown region {name}: one of {", ".join(REGIONS)}')
+    r = REGIONS[name]
+    g = globals()
+    g.update(NAME=name, BBOX=r['bbox'], CORES=r['cores'], DEFAULT_VIEW=r['view'], TITLE=r['title'],
+             SRC=r['src'], WORK_SUB=r['work'], VIEWS=r['views'])
 
 # ---------------------------------------------------------------- projection
 
@@ -247,6 +264,8 @@ def stop_interp(stops, z):
 # ---------------------------------------------------------------- paths
 
 def P(*a):
+    if a and a[0] == 'work':
+        a = (WORK_SUB,) + a[1:]   # each region caches apart
     return os.path.join(WORK, *a)
 
 
@@ -273,7 +292,7 @@ def stage_estimate(args):
 def stage_extract(args):
     src = args.pbf
     if not os.path.exists(src):
-        sys.exit(f'missing {src}: download ontario-latest.osm.pbf from Geofabrik first')
+        sys.exit(f'missing {src}: download {SRC} from Geofabrik first (scripts/map_regions.py has the URL)')
     os.makedirs(P('work'), exist_ok=True)
     out = P('work', 'filtered.osm.pbf')
     if os.path.exists(out) and not args.force:
@@ -786,7 +805,7 @@ def pack_write(style, tiles, path, src_note):
     """tiles: {(z,x,y): blob}. Writes header, meta JSON, range table, dense index, deduplicated blobs."""
     ranges = sorted(coverage())
     meta = json.dumps({
-        'name': 'Southern Ontario (London - Kitchener/Waterloo - Toronto)', 'style': style,
+        'name': TITLE, 'region': NAME, 'style': style,
         'attribution': ATTRIBUTION, 'license': 'ODbL-1.0', 'source': src_note,
         'bbox_swne': BBOX, 'cores_z16': CORES, 'center': DEFAULT_VIEW[:2], 'default_zoom': DEFAULT_VIEW[2],
         'tile_px': TILE, 'codecs': {'0': 'raw 4bpp', '1': 'RLE4', '2': 'solid'},
@@ -860,9 +879,9 @@ def stage_pack(args):
         for st, d in res.items():
             for (x, y), b in d.items():
                 tiles[st][(z, x, y)] = b
-    src = os.path.join(os.path.dirname(args.pbf), 'ontario-latest.osm.pbf')
-    note = f'Geofabrik ontario-latest.osm.pbf ({time.strftime("%Y-%m-%d", time.gmtime(os.path.getmtime(src)))})' \
-        if os.path.exists(src) else 'Geofabrik ontario-latest.osm.pbf'
+    src = os.path.join(os.path.dirname(args.pbf), SRC)
+    note = f'Geofabrik {SRC} ({time.strftime("%Y-%m-%d", time.gmtime(os.path.getmtime(src)))})' \
+        if os.path.exists(src) else f'Geofabrik {SRC}'
     for st, t in tiles.items():
         path = P('out', f'{NAME}-{st}.tpk')
         n, missing, dupes, size = pack_write(st, t, path, note)
@@ -993,12 +1012,16 @@ STAGES = ['estimate', 'extract', 'features', 'levels', 'render', 'pack', 'previe
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('stages', nargs='*', default=['all'], help='all | ' + ' | '.join(STAGES + ['proof']))
-    ap.add_argument('--pbf', default=P('src', 'ontario-latest.osm.pbf'))
+    ap.add_argument('--region', default='ontario', help='a region of scripts/map_regions.py')
+    ap.add_argument('--pbf', help='the OSM extract (default: the region\'s, in .mapwork/src)')
     ap.add_argument('--workers', type=int, default=max(1, (os.cpu_count() or 4) - 1))
     ap.add_argument('--zooms', type=int, nargs='*', help='render only these zooms')
     ap.add_argument('--only', nargs='*', help='proof: only these view names')
     ap.add_argument('--force', action='store_true', help='redo cached extract/features/levels')
     args = ap.parse_args()
+    use_region(args.region)
+    if not args.pbf:
+        args.pbf = P('src', SRC)
     stages = STAGES if args.stages == ['all'] else args.stages
     for s in stages:
         globals()['stage_' + s](args)

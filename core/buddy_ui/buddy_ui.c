@@ -208,6 +208,15 @@ const lv_font_t *bui_numerals_font(void)
     return &lv_font_montserrat_28;
 #endif
 }
+
+const lv_font_t *bui_numerals_font_xl(void)
+{
+#ifdef BUDDY_FONT_NUMERALS_XL
+    return BUDDY_FONT_NUMERALS_XL;
+#else
+    return bui_numerals_font();   /* fonts generated before it: the 92 px */
+#endif
+}
 const char *bui_family_name(int i) { return FAMILIES[pick(i, FAMILY_COUNT)].name; }
 
 const lv_font_t *bui_family_font(int family, bui_text_style_t style)

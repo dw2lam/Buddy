@@ -731,8 +731,8 @@ int main(int argc, char **argv)
     g_sim.net_online = true;
     g_sim.sd_inserted = true;
     g_sim.gps_mode = SIM_GPS_NONE;
-    g_sim.gps_lat = 43.4723;   /* Waterloo, where the map packs are */
-    g_sim.gps_lon = -80.5449;
+    g_sim.gps_lat = 37.7749;   /* San Francisco, on the bayarea map pack (sim.pos= moves it) */
+    g_sim.gps_lon = -122.4194;
     g_sim.gps_acc_m = 5;
     g_sim.gps_baud = 9600;
     g_sim.gps_sats = 9;

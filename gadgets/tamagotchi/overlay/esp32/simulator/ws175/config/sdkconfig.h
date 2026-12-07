@@ -35,6 +35,12 @@
 #define CONFIG_LV_USE_SNAPSHOT 1
 #endif
 
+/* The Media app's GIF decoder, until the board build that turns it on has
+ * regenerated the bench sdkconfig. */
+#ifndef CONFIG_LV_USE_GIF
+#define CONFIG_LV_USE_GIF 1
+#endif
+
 #define CONFIG_MUSE_SIM 1
 
 /* Live voice calls need Muse's VM and its call protocol, which aren't

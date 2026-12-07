@@ -164,6 +164,19 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WORK = os.path.join(os.path.dirname(HERE), '.mapwork')
 NAME = 'ontario'
 BBOX = (42.85, -81.40, 43.95, -79.10)          # south, west, north, east (same as the map pack)
+TITLE = 'Southern Ontario'
+SRC = 'ontario-latest.osm.pbf'                   # in .mapwork/src
+WORK_SUB = 'work'                                # the region's cache folder, shared with the map pack
+
+
+def use_region(name):
+    """Points the constants above at a region of scripts/map_regions.py (as gen_map_pack.py does)."""
+    sys.path.insert(0, HERE)
+    from map_regions import REGIONS
+    if name not in REGIONS:
+        sys.exit(f'unknown region {name}: one of {", ".join(REGIONS)}')
+    r = REGIONS[name]
+    globals().update(NAME=name, BBOX=r['bbox'], TITLE=r['title'].split(' (')[0], SRC=r['src'], WORK_SUB=r['work'])
 ATTRIBUTION = '© OpenStreetMap contributors, ODbL 1.0 (openstreetmap.org/copyright)'
 
 BLOCK = 4096
@@ -194,6 +207,8 @@ FLAG_FWD, FLAG_BWD, FLAG_RBT, FLAG_INFRA, FLAG_TOLL = 1, 2, 4, 8, 16
 
 
 def P(*a):
+    if a and a[0] == 'work':
+        a = (WORK_SUB,) + a[1:]   # each region caches apart
     return os.path.join(WORK, *a)
 
 
@@ -334,7 +349,7 @@ def stage_restrictions(args):
     if os.path.exists(out) and not args.force:
         return
     import osmium
-    src, flt = P('src', 'ontario-latest.osm.pbf'), P('work', 'restrictions.osm.pbf')
+    src, flt = P('src', SRC), P('work', 'restrictions.osm.pbf')
     if not os.path.exists(flt) or args.force:
         if not os.path.exists(src):
             sys.exit(f'missing {src}')
@@ -1157,8 +1172,8 @@ def write_pack(G, path):
     rb = (REACH_BASE, REACH_GROWTH, REACH_MUL, REACH_ADD) if reach is not None else (0.0, 0.0, 0.0, 0.0)
     cls_hist = np.bincount(e_cls, weights=G['e_len'], minlength=len(CLASSES))
     meta = json.dumps({
-        'name': f'Southern Ontario routing ({mode})', 'mode': mode, 'attribution': ATTRIBUTION,
-        'license': 'ODbL-1.0', 'source': 'Geofabrik ontario-latest.osm.pbf', 'bbox_swne': BBOX,
+        'name': f'{TITLE} routing ({mode})', 'region': NAME, 'mode': mode, 'attribution': ATTRIBUTION,
+        'license': 'ODbL-1.0', 'source': f'Geofabrik {SRC}', 'bbox_swne': BBOX,
         'vertices': nv, 'edges': ne, 'arcs': int(len(a_src)), 'graph_blocks': nblocks,
         'classes': CLASSES, 'class_km': {CLASSES[i]: round(float(cls_hist[i]) / 1000, 1)
                                          for i in range(len(CLASSES)) if cls_hist[i]},
@@ -1289,12 +1304,14 @@ def stage_preview(args):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('stages', nargs='*', default=['all'], help='all | parse | restrictions | car | foot | bike | preview')
+    ap.add_argument('--region', default='ontario', help='a region of scripts/map_regions.py')
     ap.add_argument('--force', action='store_true', help='redo the cached parse')
     ap.add_argument('--reach-sources', type=int, default=12000,
                     help='shortest-path trees sampled for reach (0 = no reach data, plain A* on the device)')
     ap.add_argument('--no-restrictions', action='store_true', help='write version 1 packs without turn restrictions')
     ap.add_argument('--threads', type=int, default=max(1, (os.cpu_count() or 4) - 1))
     args = ap.parse_args()
+    use_region(args.region)
     stages = ['parse', *MODES] if args.stages == ['all'] else args.stages
     W = R = None
     allstats = []

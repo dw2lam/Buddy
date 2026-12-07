@@ -472,6 +472,7 @@ void muse_spotify_build(lv_obj_t *page)
     lv_obj_set_style_arc_color(s_ring, lv_color_hex(0x1ed760), LV_PART_INDICATOR);
     lv_obj_set_style_arc_opa(s_ring, LV_OPA_COVER, LV_PART_INDICATOR);
     lv_obj_set_style_arc_rounded(s_ring, true, LV_PART_INDICATOR);
+    lv_obj_move_background(s_ring);   /* under the back arrow, which sits on the rim */
 
     s_art_box = lv_obj_create(page);
     lv_obj_remove_style_all(s_art_box);
@@ -529,7 +530,7 @@ void muse_spotify_app_tick(void)
     if (strcmp(lv_label_get_text(s_title), title)) lv_label_set_text(s_title, title);
     char sub[160];
     if (n.nothing) snprintf(sub, sizeof(sub), "Start something on your phone");
-    else if (n.device[0] && n.artist[0]) snprintf(sub, sizeof(sub), "%s \xC2\xB7 %s", n.artist, n.device);
+    else if (n.device[0] && n.artist[0]) snprintf(sub, sizeof(sub), "%s - %s", n.artist, n.device);
     else snprintf(sub, sizeof(sub), "%s", n.artist);
     if (strcmp(lv_label_get_text(s_artist), sub)) lv_label_set_text(s_artist, sub);
     lv_obj_set_flag(s_msg, LV_OBJ_FLAG_HIDDEN, !n.msg[0]);

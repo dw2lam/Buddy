@@ -41,6 +41,7 @@ static void on_popped(void *arg)
     }
     s_open = NULL;
     muse_apps_release();   /* a closed app keeps nothing */
+    muse_ui_release_face(false);
     muse_ui_set_swipe_enabled(true);
 }
 
@@ -59,6 +60,7 @@ void muse_drawer_open(const muse_app_t *app)
     /* The swipe pictures (~425 KB each) go now, not at the UI's next tick: Maps
      * takes 1.5 MB in its build and found it gone (2026-11-19). */
     muse_scroll_pause(true);
+    muse_ui_release_face(true);   /* and the face's own buffers: ~400 KB more */
     app->build(page);
 }
 

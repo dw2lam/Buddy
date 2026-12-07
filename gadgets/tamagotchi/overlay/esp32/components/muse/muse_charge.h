@@ -13,3 +13,8 @@ bool muse_charge_showing(void);         /* charging: its line takes the weather'
 int muse_charge_home_rim(int *pct);
 /* The level-and-power words under Muse while charging (the glow keeps off them). */
 lv_obj_t *muse_charge_info(void);
+/* The rim's charging ring as an A8 mask, round as far as the battery is
+ * (Standby shows it too); NULL without one. Redrawn when the level changes. */
+const lv_image_dsc_t *muse_charge_ring(void);
+/* An app open: the ring's mask goes back (true), and is made again (false). */
+void muse_charge_release(bool release);

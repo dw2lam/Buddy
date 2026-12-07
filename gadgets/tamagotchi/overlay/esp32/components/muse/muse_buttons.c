@@ -242,10 +242,18 @@ static void run(int a)
         break;
     case ACT_APPS:
         if (muse_care_is_open()) muse_care_close();
+        muse_face_edit_close();   /* left open, it kept the page swipes off: the grid wouldn't swipe away */
+        muse_drawer_close_app();  /* from an app, the grid: the press did nothing */
         muse_ui_show_apps();
         break;
-    case ACT_SETTINGS: muse_ui_open_settings(NULL); break;
-    case ACT_QUICK: muse_ui_show_quick(); break;
+    case ACT_SETTINGS:
+        muse_face_edit_close();
+        muse_ui_open_settings(NULL);
+        break;
+    case ACT_QUICK:
+        muse_face_edit_close();
+        muse_ui_show_quick();
+        break;
     case ACT_MEMO: muse_apps_toggle_recorder(); break;
     case ACT_SCREEN_OFF: muse_state_set_asleep(true); break;
     case ACT_SILENT: muse_settings_set_speaker_on(!muse_settings_speaker_on()); break;

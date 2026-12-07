@@ -40,6 +40,14 @@ void muse_pixel_express(int expr, float secs);
 void muse_pixel_set_mood(int expr);
 void muse_pixel_dizzy(void);
 void muse_pixel_poke(void);
+/* A tap on Dot's Muse: it hops and beams (any thread). */
+void muse_pixel_dot_tap(void);
+/* Where Muse can be tapped (its drawn box, or Dot's whole panel). */
+void muse_pixel_hit_bbox(int *x0, int *y0, int *x1, int *y1);
+/* The Dot avatar's number in the avatar list (it comes after the stock Muse), and a
+ * picture of it for the picker. */
+int muse_pixel_dot_avatar(void);
+void muse_pixel_dot_preview(uint16_t *px, int size);
 void muse_pixel_pet_asleep(bool asleep);
 void muse_pixel_set_poop(int n);
 /* The colour and fur tables into internal RAM (~8.6 KB): faster drawing. */

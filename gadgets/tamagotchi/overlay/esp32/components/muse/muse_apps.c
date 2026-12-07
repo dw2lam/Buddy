@@ -18,6 +18,7 @@
 #include "muse_spotify.h"
 #include "muse_apps.h"
 #include "muse_map.h"
+#include "muse_gallery.h"
 #include "muse_weather.h"
 #include "muse_airplay.h"
 #include "muse_face_edit.h"
@@ -312,17 +313,19 @@ static void on_note_open(lv_event_t *e)
 static void on_note_text(const char *text)
 {
     muse_ui_show_apps();
-    if (!text[0]) {
-        return;
+    if (text[0]) {
+        char path[96];
+        next_path(path, sizeof(path), NOTE_DIR, "note", "txt");
+        FILE *f = fopen(path, "w");
+        if (f) {
+            fputs(text, f);
+            fclose(f);
+        }
     }
-    char path[96];
-    next_path(path, sizeof(path), NOTE_DIR, "note", "txt");
-    FILE *f = fopen(path, "w");
-    if (f) {
-        fputs(text, f);
-        fclose(f);
-    }
-    notes_fill();
+    /* Back to Notes (saved or cancelled), not the grid: it closed when the
+     * keyboard in Settings took the screen. */
+    if (!muse_drawer_in_app()) muse_drawer_open_named("Notes");
+    else notes_fill();
 }
 
 static void on_note_new(lv_event_t *e)
@@ -337,6 +340,7 @@ static void on_note_new(lv_event_t *e)
 }
 
 static lv_obj_t *s_note_voice_lbl;
+static bool s_note_rec;   /* recording, as the list was last filled */
 
 static void on_note_voice(lv_event_t *e)
 {
@@ -356,6 +360,7 @@ static void on_note_voice(lv_event_t *e)
     next_path(path, sizeof(path), NOTE_DIR, "voice", "wav");
     if (muse_media_record(path)) {
         lv_label_set_text(s_note_voice_lbl, "Stop");
+        s_note_rec = true;
     }
 }
 
@@ -386,12 +391,15 @@ static void notes_fill(void)
         s_notes_list = NULL;
         return;
     }
+    muse_media_status_t m;
+    muse_media_status(&m);
+    s_note_rec = m.state == MUSE_MEDIA_RECORDING;   /* one still going from before, or from button C */
     lv_obj_clean(s_notes_list);
     if (!card_ready(s_notes_list)) {
         return;
     }
     bui_button(s_notes_list, "New note", BUI_BUTTON_PROMINENT, on_note_new, NULL);
-    lv_obj_t *v = bui_button(s_notes_list, "Voice note", BUI_BUTTON_BORDERED, on_note_voice, NULL);
+    lv_obj_t *v = bui_button(s_notes_list, s_note_rec ? "Stop" : "Voice note", BUI_BUTTON_BORDERED, on_note_voice, NULL);
     s_note_voice_lbl = lv_obj_get_child(v, 0);
     int n = list_dir(NOTE_DIR, ".txt", ".wav");
     for (int i = n - 1; i >= 0; i--) {
@@ -407,6 +415,15 @@ static void notes_build(lv_obj_t *page)
     s_page = page;
     s_notes_list = bui_list(page);
     notes_fill();
+}
+
+/* A recording stopped elsewhere (button C): the button said Stop, and a tap
+ * started another. The list follows, with the new note in it. */
+static void notes_tick(void)
+{
+    muse_media_status_t m;
+    muse_media_status(&m);
+    if ((m.state == MUSE_MEDIA_RECORDING) != s_note_rec) notes_fill();
 }
 
 /* ---------- Music ---------- */
@@ -1098,7 +1115,7 @@ static void open_appearance(void) { muse_face_edit_open(); }
 
 static const muse_app_t APPS[] = {
     { .name = "Recorder", .glyph = &bui_glyph_mic, .icon = LV_SYMBOL_AUDIO, .color = 0xff453a, .build = rec_build, .tick = rec_show },
-    { .name = "Notes", .glyph = &bui_glyph_notes, .icon = LV_SYMBOL_EDIT, .color = 0xff9f0a, .build = notes_build },
+    { .name = "Notes", .glyph = &bui_glyph_notes, .icon = LV_SYMBOL_EDIT, .color = 0xff9f0a, .build = notes_build, .tick = notes_tick },
     { .name = "Music", .glyph = &bui_glyph_music, .icon = LV_SYMBOL_PLAY, .color = 0xff375f, .build = mus_build, .tick = mus_tick, .close = mus_close },
     { .name = "Maps", .glyph = &bui_glyph_map, .icon = LV_SYMBOL_GPS, .color = 0x30d158, .build = muse_map_build, .tick = muse_map_tick, .close = muse_map_close },
     { .name = "Weather", .glyph = &bui_glyph_weather, .icon = LV_SYMBOL_IMAGE, .color = 0x0a84ff, .build = muse_weather_build, .tick = muse_weather_tick, .close = muse_weather_close },
@@ -1109,6 +1126,7 @@ static const muse_app_t APPS[] = {
     { .name = "Settings", .glyph = &bui_glyph_gear, .icon = LV_SYMBOL_SETTINGS, .color = 0x636366, .open_only = open_settings },
     { .name = "Redline", .glyph = &bui_glyph_gauge, .icon = LV_SYMBOL_GPS, .color = 0xff2d55, .build = muse_redline_build, .close = muse_redline_close },
     { .name = "Spotify", .glyph = &bui_glyph_stream, .icon = LV_SYMBOL_AUDIO, .color = 0x1ed760, .build = muse_spotify_build, .tick = muse_spotify_app_tick, .close = muse_spotify_app_close },
+    { .name = "Media", .glyph = &bui_glyph_photos, .icon = LV_SYMBOL_IMAGE, .color = 0xffd60a, .build = muse_gallery_build, .tick = muse_gallery_tick, .close = muse_gallery_close },
 };
 
 const muse_app_t *muse_apps(int *count)

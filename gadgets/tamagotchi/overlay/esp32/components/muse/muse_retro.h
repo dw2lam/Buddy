@@ -11,6 +11,8 @@
  *           (or moon and stars at night), hearts, food and a hotbar of care
  *   Redline a street racer's dash at night: a rev counter round the rim, Muse
  *           streaking along a neon road, fuel and boost gauges either side
+ *   Dot     black and white dots: a dot-matrix clock, Muse as a character of
+ *           dots inside a ring of sixty with a red second, a word for its mood
  *
  * On the UI task.
  */

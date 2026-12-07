@@ -71,16 +71,41 @@ for name, key, files in FAMILIES:
     rows.append('    { "%s", { %s } },' % (name, ', '.join(syms)))
 # Big numerals for a reading at a glance (the weather's temperature): SF Pro
 # Display Light, digits and a few marks only.
-NUMERALS = [('buddy_font_numerals', 'BUDDY_FONT_NUMERALS', 92), ('buddy_font_numerals_m', 'BUDDY_FONT_NUMERALS_M', 56)]
 NUMERALS_FONT = '/Library/Fonts/SF-Pro-Display-Light.otf'
 NUMERALS_RANGE = '0x20,0x25,0x2B,0x2D,0x2E,0x30-0x39,0x3A,0xB0,0x2212'
+# (symbol, macro, px, range, time colon). The XL is Standby's nightstand clock
+# (muse_standby.c): only what a time needs (and '--:--' before it's set), as
+# each glyph costs ~5 KB of flash at this size, and its colon raised to the
+# digits' middle, as a clock sets it.
+NUMERALS = [('buddy_font_numerals', 'BUDDY_FONT_NUMERALS', 92, NUMERALS_RANGE, False),
+            ('buddy_font_numerals_m', 'BUDDY_FONT_NUMERALS_M', 56, NUMERALS_RANGE, False),
+            ('buddy_font_numerals_xl', 'BUDDY_FONT_NUMERALS_XL', 168, '0x20,0x2D,0x30-0x3A', True)]
+
+
+def time_colon(path):
+    """A copy of the font whose ':' is its colon for between figures (SF's
+    colon.uc, centred on the digits; the plain one sits low, for text)."""
+    from fontTools.ttLib import TTFont
+    out = os.path.join(_cache, 'time-colon-' + os.path.basename(path))
+    if not os.path.exists(out):
+        f = TTFont(path)
+        if 'colon.uc' not in f.getGlyphOrder():
+            return path
+        for t in f['cmap'].tables:
+            if 0x3A in t.cmap:
+                t.cmap[0x3A] = 'colon.uc'
+        f.save(out)
+    return out
+
+
 extra = ''
 if os.path.exists(NUMERALS_FONT):
-    for sym, macro, px in NUMERALS:
+    for sym, macro, px, rng, colon in NUMERALS:
         out = os.path.join(OUT, sym + '.c')
         stamp = out + '.v'
         if not os.path.exists(out) or not os.path.exists(stamp) or open(stamp).read() != str(VERSION):
-            subprocess.run(['npx', '-y', 'lv_font_conv@1.5.3', '--font', NUMERALS_FONT, '-r', NUMERALS_RANGE, '--size', str(px),
+            font = time_colon(NUMERALS_FONT) if colon else NUMERALS_FONT
+            subprocess.run(['npx', '-y', 'lv_font_conv@1.5.3', '--font', font, '-r', rng, '--size', str(px),
                             '--bpp', '4', '--format', 'lvgl', '--no-compress', '--lv-font-name', sym, '-o', out], check=True)
             open(stamp, 'w').write(str(VERSION))
         decl.append(f'extern const lv_font_t {sym};')

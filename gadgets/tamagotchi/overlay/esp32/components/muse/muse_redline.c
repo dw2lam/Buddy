@@ -518,13 +518,34 @@ static void on_drag_clear(lv_event_t *e)
 
 /* ---------- building ---------- */
 
+/* A hold that clears something counts only with the finger still: LVGL also
+ * calls a slow drag that ends on a readout a long press. */
+#define HOLD_SLOP 24
+static lv_point_t s_hold_at;
+
+static void on_hold(lv_event_t *e)
+{
+    lv_indev_t *in = lv_indev_active();
+    lv_point_t p = { 0, 0 };
+    if (in) lv_indev_get_point(in, &p);
+    if (lv_event_get_code(e) == LV_EVENT_PRESSED) {
+        s_hold_at = p;
+        return;
+    }
+    if (LV_ABS(p.x - s_hold_at.x) > HOLD_SLOP || LV_ABS(p.y - s_hold_at.y) > HOLD_SLOP) return;
+    ((lv_event_cb_t)lv_event_get_user_data(e))(e);
+}
+
 static lv_obj_t *readout_block(lv_obj_t *page, lv_event_cb_t hold, lv_event_cb_t tap)
 {
     lv_obj_t *b = box(page);
     lv_obj_set_size(b, 380, 112);
     lv_obj_align(b, LV_ALIGN_TOP_MID, 0, 278);
     if (hold || tap) lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
-    if (hold) lv_obj_add_event_cb(b, hold, LV_EVENT_LONG_PRESSED, NULL);
+    if (hold) {
+        lv_obj_add_event_cb(b, on_hold, LV_EVENT_PRESSED, (void *)hold);
+        lv_obj_add_event_cb(b, on_hold, LV_EVENT_LONG_PRESSED, (void *)hold);
+    }
     if (tap) lv_obj_add_event_cb(b, tap, LV_EVENT_SHORT_CLICKED, NULL);
     return b;
 }

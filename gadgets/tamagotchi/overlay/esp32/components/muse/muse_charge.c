@@ -2,7 +2,7 @@
  * Charging, on the home screen: the rim glows soft green, as the Glow home's
  * glow does but in greens, round as far as the battery is (drawn by muse_ui
  * from muse_charge_home_rim). Under Muse, a bolt and the level, with how it's
- * going under them ("Charging · 2.1 W", "Topping up", "Charged") in grey.
+ * going under them ("Charging  -  2.1 W", "Topping up", "Charged") in grey.
  * Asleep (always on) or with Care over the face, no glow and no words.
  * Unplugged, it all goes.
  *
@@ -124,6 +124,28 @@ void muse_charge_simulate(int pct) { s_sim = pct; }
 
 lv_obj_t *muse_charge_info(void) { return s_info; }
 
+const lv_image_dsc_t *muse_charge_ring(void) { return s_glow_px ? &s_glow_dsc : NULL; }
+
+/* An app open, the face and its ring are out of sight: the mask's 212 KB go
+ * back (Maps and a route want them), and it's drawn again on the way back. */
+void muse_charge_release(bool release)
+{
+    if (!s_glow) return;
+    if (release && s_glow_px) {
+        lv_image_set_src(s_glow, NULL);
+        lv_image_cache_drop(&s_glow_dsc);
+        heap_caps_free(s_glow_px);
+        s_glow_px = NULL;
+        s_glow_dsc.data = NULL;
+        s_glow_pct = -1;
+    } else if (!release && !s_glow_px && s_glow_d) {
+        s_glow_px = heap_caps_calloc(1, (size_t)s_glow_d * s_glow_d, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_glow_dsc.data = s_glow_px;
+        s_glow_pct = s_shown_pct = -1;   /* drawn again at the next tick */
+        if (s_glow_px) lv_image_set_src(s_glow, &s_glow_dsc);
+    }
+}
+
 /* The live glow on the rim for the charge: never now (see muse_charge_build). */
 int muse_charge_home_rim(int *pct)
 {
@@ -219,7 +241,7 @@ static void tick(void)
         lv_label_set_text(s_pct, b);
         bool full = s_sim < 0 && !p.charging;
         if (full) snprintf(b, sizeof(b), "Charged");
-        else if (mw > 0) snprintf(b, sizeof(b), "Charging  \xC2\xB7  %d.%d W", mw / 1000, mw % 1000 / 100);
+        else if (mw > 0) snprintf(b, sizeof(b), "Charging  -  %d.%d W", mw / 1000, mw % 1000 / 100);
         else if (mw == -2) snprintf(b, sizeof(b), "Topping up");
         else snprintf(b, sizeof(b), "Charging");
         lv_label_set_text(s_sub, b);

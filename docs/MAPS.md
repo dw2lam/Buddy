@@ -1,6 +1,18 @@
 # Offline map pack: design notes
 
-Generator: `scripts/gen_map_pack.py`. Packs: `.mapwork/out/ontario-{day,night}.tpk`.
+Generator: `scripts/gen_map_pack.py`. Packs: `.mapwork/out/<region>-{day,night}.tpk`.
+
+Regions (`scripts/map_regions.py`, picked with `--region`; Ontario's numbers below):
+
+| region | source | box (S, W, N, E) | z16 cores | packs |
+|---|---|---|---|---|
+| `ontario` | Geofabrik ontario-latest | 42.85, -81.40, 43.95, -79.10 | Toronto, K-W, London, Hamilton | day 374.5 MB, night 322.7 MB |
+| `bayarea` | Geofabrik norcal-latest | 37.20, -122.62, 38.02, -121.75 | San Francisco, Oakland-Berkeley, Palo Alto, San Jose | day 139.9 MB, night 122.0 MB, 12,495 tiles |
+
+A card can hold several. Maps opens the pack whose box holds where you are (GPS,
+else the Wi-Fi fix, else the weather's place), else the nearest, and the route
+packs with the same name go with it. Each region caches in its own
+`.mapwork/<work>/` folder (Ontario's is `work/`, from before regions).
 Map data © OpenStreetMap contributors, ODbL 1.0. The attribution is in every
 pack's metadata JSON, and the app must show it somewhere (an About line is enough).
 

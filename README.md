@@ -49,6 +49,35 @@ Wi-Fi, GPS and the mic. See [simulator/README.md](simulator/README.md).
     keyboard typing; a `simulator/` entry point.
   - It pairs from the Muse app over the Mac's Bluetooth as its own gadget and talks
     to your real Muse.
+- **Media app:** plays the GIFs and shows the JPEGs in `Media/` on the card, big
+  on the round screen. Swipe between them; tap to put a Glow, Black or
+  Checkerboard backdrop behind them. GIF transparency is done properly (frames
+  composited as a browser does), so a cut-out GIF shows the backdrop, not a box.
+  Send files with `scripts/sd_send.py` (`>sd.serve=1` first; no spaces in names).
+- **24-hour time** (Settings › Display, on by default): the face, Standby, always
+  on, retro faces, Weather's hours and sunrise, and arrival times all follow it.
+- **Simulator:** starts in San Francisco (on the `bayarea` pack) rather than
+  Waterloo; `sim.pos=LAT,LON` moves it.
+- **Maps, more than one region:** a card can hold several map regions; Maps opens
+  the one that covers where you are (else the nearest) and routes with that
+  region's packs. Outside every map it says "No map for where you are" (before, it
+  showed the middle of Ontario with no dot). The generators take `--region`
+  (`scripts/map_regions.py`: `ontario`, `bayarea` for San Francisco, Oakland and
+  Berkeley, the Peninsula and San Jose).
+- **Clock when asleep** (Settings › Display: Never / On the charger, the default /
+  Always): going to sleep brings up the Standby clock, dim, to doze as. A tap
+  brightens it; it dims again after the idle time. Opened by hand on the charger it
+  stays bright, as before.
+- **Standby clock:** one more swipe left after Care opens a full-screen bedside
+  clock (168 px time, date, weather, charge). It stays on while plugged in, dozes as
+  a dim clock on battery, and a tap switches to a deep-red night look. Swipe right
+  to go back. Bench: `>ui.standby`, `>ui.standby=0`.
+  - Frugal: the screen gets a frame only when something on it changes (two frames
+    a minute, measured on the board). Three seconds after the last touch it rests:
+    the UI ticks 4 times a second and reads touch 20 times, and away from a USB
+    host (battery or a wall charger) the CPU drops to its low clock between them.
+    A touch brings everything back at once. `>timers` lists LVGL's timers;
+    `>standby.lowcpu=1` allows the low clock with the Mac attached, for testing.
 - **Apps:** swiping right goes back from any app (it only worked from the back
   arrow); Weather goes back from its first place; fixed a crash saving a typed note.
 - **Voice:**

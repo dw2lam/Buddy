@@ -524,7 +524,7 @@ static void ui_update(const muse_power_t *p)
         bo = "Leave it unplugged on this screen. When it's empty it switches off: then plug it in.";
         col = AMBER;
         dur(d, sizeof(d), s_w.drain_s);
-        snprintf(stats, sizeof(stats), "%d.%02d V · %s · %s", p->battery_mv / 1000, p->battery_mv % 1000 / 10, d, w);
+        snprintf(stats, sizeof(stats), "%d.%02d V - %s - %s", p->battery_mv / 1000, p->battery_mv % 1000 / 10, d, w);
         break;
     case MUSE_BCAL_EMPTY:
         st = "STEP 3 OF 3";
@@ -539,7 +539,7 @@ static void ui_update(const muse_power_t *p)
         bo = s_paused ? "Plug back in to carry on. Unplugged, it can't measure what goes in."
                       : "Leave it plugged in until it's full. It's measuring what goes in.";
         dur(d, sizeof(d), s_w.chg_s);
-        snprintf(stats, sizeof(stats), "%d.%02d V · %s · %s", p->battery_mv / 1000, p->battery_mv % 1000 / 10, d, w);
+        snprintf(stats, sizeof(stats), "%d.%02d V - %s - %s", p->battery_mv / 1000, p->battery_mv % 1000 / 10, d, w);
         break;
     case MUSE_BCAL_DONE: {
         static char done[160];
@@ -552,7 +552,7 @@ static void ui_update(const muse_power_t *p)
             char a[24], b[24];
             dur(a, sizeof(a), s_res.drain_s);
             dur(b, sizeof(b), s_res.chg_s);
-            snprintf(stats, sizeof(stats), "Ran %s, charged %s · %s", a, b, w);
+            snprintf(stats, sizeof(stats), "Ran %s, charged %s - %s", a, b, w);
         } else {
             ti = "Didn't finish";
             bo = s_note ? s_note : "Try again from full.";

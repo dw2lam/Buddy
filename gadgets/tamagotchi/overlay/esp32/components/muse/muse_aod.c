@@ -114,8 +114,7 @@ static void fill_weather(void)
         for (int j = 0; j < 3; j++) lv_obj_set_flag(s_hour[i][j], LV_OBJ_FLAG_HIDDEN, !have);
         if (!have) continue;
         const buddy_weather_hour_t *h = &w.hours[k];
-        int hr = h->hour % 12 ? h->hour % 12 : 12;
-        snprintf(b, sizeof(b), "%d%s", hr, h->hour < 12 ? "AM" : "PM");
+        muse_clock_hour(b, sizeof(b), h->hour);
         lv_label_set_text(s_hour[i][0], b);
         snprintf(b, sizeof(b), "%d\xC2\xB0", (int)lroundf(h->temp));
         lv_label_set_text(s_hour[i][2], b);
@@ -152,8 +151,7 @@ void muse_aod_tick(void)
     struct tm tm;
     char t[16], d[24];
     if (muse_clock_now(&tm)) {
-        int h = tm.tm_hour % 12 ? tm.tm_hour % 12 : 12;
-        snprintf(t, sizeof(t), "%d:%02d", h, tm.tm_min);
+        muse_clock_hm(t, sizeof(t), tm.tm_hour, tm.tm_min);
         strftime(d, sizeof(d), "%a %e", &tm);
         for (char *c = d; *c; c++) *c = (char)toupper((unsigned char)*c);
     } else {

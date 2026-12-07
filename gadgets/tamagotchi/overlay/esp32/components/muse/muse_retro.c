@@ -1,8 +1,9 @@
 /*
  * Retro homes: Field, a wrist computer's green tube, Pocket, a 90s pocket
  * pet's LCD, Blocks, a world built of cubes, and Redline, a street racer's
- * dash at night. Muse itself is restyled by muse_pixel_buddy.c (the look this
- * returns); here is what's drawn round it.
+ * dash at night, and Dot, black and white dots round a dot-drawn Muse. Muse
+ * itself is restyled by muse_pixel_buddy.c (the look this returns); here is
+ * what's drawn round it.
  */
 #include "muse_retro.h"
 
@@ -17,6 +18,7 @@
 #include "muse_drawer.h"
 #include "muse_pet.h"
 #include "muse_pixel_buddy.h"
+#include "muse_settings.h"
 #include "muse_state.h"
 #include "muse_ui.h"
 #include "src/misc/cache/instance/lv_image_cache.h"   /* lv_image_cache_drop, for the ground */
@@ -312,8 +314,7 @@ static void tick_pocket(void)
     struct tm tm;
     char b[16];
     if (muse_clock_now(&tm)) {
-        int h = tm.tm_hour % 12 ? tm.tm_hour % 12 : 12;
-        snprintf(b, sizeof(b), "%d:%02d", h, tm.tm_min);
+        muse_clock_hm(b, sizeof(b), tm.tm_hour, tm.tm_min);
     } else {
         b[0] = 0;
     }
@@ -559,8 +560,7 @@ static void tick_blocks(void)
     for (int i = 0; i < 2; i++) lv_obj_set_flag(s_cloud[i], LV_OBJ_FLAG_HIDDEN, s_night);
     char b[16];
     if (have) {
-        int h = tm.tm_hour % 12 ? tm.tm_hour % 12 : 12;
-        snprintf(b, sizeof(b), "%d:%02d", h, tm.tm_min);
+        muse_clock_hm(b, sizeof(b), tm.tm_hour, tm.tm_min);
     } else {
         b[0] = 0;
     }
@@ -777,8 +777,7 @@ static void tick_redline(void)
     lv_obj_center(s_gear);
     struct tm tm;
     if (muse_clock_now(&tm)) {
-        int h = tm.tm_hour % 12 ? tm.tm_hour % 12 : 12;
-        snprintf(b, sizeof(b), "%d:%02d", h, tm.tm_min);
+        muse_clock_hm(b, sizeof(b), tm.tm_hour, tm.tm_min);
     } else {
         b[0] = 0;
     }

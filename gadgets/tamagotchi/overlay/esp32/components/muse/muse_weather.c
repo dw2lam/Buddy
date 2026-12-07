@@ -9,6 +9,7 @@
  * there's a fix and by the network address when not, so there's nothing to
  * set up. It refreshes every half hour while the screen is on.
  */
+#include "muse_clock.h"
 #include "muse_weather.h"
 #include "muse_locate.h"
 
@@ -564,8 +565,7 @@ static void degrees(char *b, size_t n, float t) { snprintf(b, n, "%d\xC2\xB0", (
 
 static void clock_name(char *b, size_t n, int hour)
 {
-    int h = hour % 12 ? hour % 12 : 12;
-    snprintf(b, n, "%d%s", h, hour < 12 ? "AM" : "PM");
+    muse_clock_hour(b, n, hour);
 }
 
 /* ---- places: here, and the cities saved (swipe between them) ---- */
@@ -1046,12 +1046,13 @@ static void build_body(const buddy_weather_t *w)
     if (sr >= 0 && ss >= 0) {
         bool before_sunset = w->now_min < ss && w->now_min >= sr;
         int m = before_sunset ? ss : sr;
-        snprintf(b, sizeof(b), "%s %d:%02d %s", before_sunset ? "Sunset" : "Sunrise", (m / 60) % 12 ? (m / 60) % 12 : 12,
-                 m % 60, m < 720 ? "AM" : "PM");
+        char hm[12];
+        muse_clock_hm_ampm(hm, sizeof(hm), m / 60, m % 60);
+        snprintf(b, sizeof(b), "%s %s", before_sunset ? "Sunset" : "Sunrise", hm);
         text(card, BUI_BODY, LV_OPA_COVER, b);
     }
     int64_t age = buddy_weather_age_s(w);
-    if (age >= 0 && age < 7200) snprintf(b, sizeof(b), "Updated %d min ago \xC2\xB7 Open-Meteo", (int)(age / 60));
+    if (age >= 0 && age < 7200) snprintf(b, sizeof(b), "Updated %d min ago - Open-Meteo", (int)(age / 60));
     else snprintf(b, sizeof(b), "Open-Meteo");
     text(s_body, BUI_CAPTION, LV_OPA_60, b);
     place_controls();

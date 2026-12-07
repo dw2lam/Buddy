@@ -164,7 +164,7 @@ static void head(void)
     muse_power_t p = muse_state_power();
     if (p.battery_pct >= 0) {
         snprintf(b, sizeof(b), "%s%d%%%s", p.charging ? LV_SYMBOL_CHARGE " " : "", p.battery_pct,
-                 p.charging ? " \xC2\xB7 Charging" : p.usb && p.battery_pct >= 95 ? " \xC2\xB7 Charged" : "");
+                 p.charging ? " - Charging" : p.usb && p.battery_pct >= 95 ? " - Charged" : "");
     } else {
         /* On USB with no battery seen: say so, rather than "Powered". */
         snprintf(b, sizeof(b), "%s", p.usb ? LV_SYMBOL_USB " No battery found" : "Battery");

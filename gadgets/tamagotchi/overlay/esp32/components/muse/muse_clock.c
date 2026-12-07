@@ -13,6 +13,7 @@
 #include "buddy_weather.h"
 #include "esp_log.h"
 #include "esp_netif_sntp.h"
+#include "muse_settings.h"
 #include "muse_wifi.h"
 
 static const char *TAG = "muse_clock";
@@ -52,4 +53,24 @@ bool muse_clock_now(struct tm *out)
     if (now < 1700000000) return false;   /* not set yet */
     localtime_r(&now, out);
     return s_offset != INT32_MIN;          /* and only once the zone is known */
+}
+
+static int h12(int hour) { return hour % 12 ? hour % 12 : 12; }
+
+void muse_clock_hm(char *b, size_t n, int hour, int min)
+{
+    if (muse_settings_24h()) snprintf(b, n, "%02d:%02d", hour, min);
+    else snprintf(b, n, "%d:%02d", h12(hour), min);
+}
+
+void muse_clock_hm_ampm(char *b, size_t n, int hour, int min)
+{
+    if (muse_settings_24h()) snprintf(b, n, "%02d:%02d", hour, min);
+    else snprintf(b, n, "%d:%02d %s", h12(hour), min, hour < 12 ? "AM" : "PM");
+}
+
+void muse_clock_hour(char *b, size_t n, int hour)
+{
+    if (muse_settings_24h()) snprintf(b, n, "%02d", hour);
+    else snprintf(b, n, "%d%s", h12(hour), hour < 12 ? "AM" : "PM");
 }

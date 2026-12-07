@@ -21,6 +21,7 @@
  * and near the end it says you've arrived.
  */
 #include "muse_nav.h"
+#include "muse_map.h"
 
 #include <dirent.h>
 #include <math.h>
@@ -107,6 +108,16 @@ static void geo_to_px(double lat, double lon, int z, double *x, double *y)
 
 static bool pack_path(int mode, char *out, size_t n)
 {
+    /* The route pack of the region the map shows, if the card has it. */
+    const char *region = muse_map_region();
+    if (region[0]) {
+        snprintf(out, n, MAP_DIR "/%s%s", region, PACK_SUFFIX[mode]);
+        FILE *f = fopen(out, "rb");
+        if (f) {
+            fclose(f);
+            return true;
+        }
+    }
     DIR *d = opendir(MAP_DIR);
     if (!d) return false;
     struct dirent *e;
@@ -297,7 +308,7 @@ static void on_show_steps(lv_event_t *e)
     lv_obj_set_scroll_dir(s_steps, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(s_steps, LV_SCROLLBAR_MODE_OFF);
     char b[96];
-    snprintf(b, sizeof(b), "%u min \xC2\xB7 %.1f km", (unsigned)((s_time + 59) / 60), s_dist / 1000.0);
+    snprintf(b, sizeof(b), "%u min - %.1f km", (unsigned)((s_time + 59) / 60), s_dist / 1000.0);
     bui_text(s_steps, BUI_HEADLINE, 0xffffff, b);
     for (int i = 0; i < s_nsteps; i++) {
         const buddy_route_step_t *st = &s_stepv[i];
@@ -400,12 +411,15 @@ static void url_encode(const char *in, char *out, size_t n)
 /* Blocking (a task's own): up to FOUND_MAX places for `q`; -1 on a network failure. */
 static int nominatim(const char *q, found_t *out)
 {
-    char enc[200], url[400];
+    char enc[200], url[400], box[96] = "";
     url_encode(q, enc, sizeof(enc));
+    /* Only places on the map that's open (its region's box): routes can't
+     * leave it. */
+    double b[4];
+    if (muse_map_box(b)) snprintf(box, sizeof(box), "&viewbox=%.2f,%.2f,%.2f,%.2f&bounded=1", b[1], b[2], b[3], b[0]);
     snprintf(url, sizeof(url),
-             "https://nominatim.openstreetmap.org/search?q=%s&format=jsonv2&limit=%d&addressdetails=0"
-             "&viewbox=-81.40,43.95,-79.10,42.85&bounded=1",
-             enc, FOUND_MAX);
+             "https://nominatim.openstreetmap.org/search?q=%s&format=jsonv2&limit=%d&addressdetails=0%s",
+             enc, FOUND_MAX, box);
     esp_http_client_config_t cfg = {
         .url = url,
         .timeout_ms = 10000,
@@ -418,8 +432,14 @@ static int nominatim(const char *q, found_t *out)
     if (!c) return -1;
     int n = -1;
     char *body = NULL;
-    if (esp_http_client_open(c, 0) == ESP_OK && esp_http_client_fetch_headers(c) >= 0 &&
-        esp_http_client_get_status_code(c) == 200) {
+    esp_err_t oe = esp_http_client_open(c, 0);
+    int status = oe == ESP_OK && esp_http_client_fetch_headers(c) >= 0 ? esp_http_client_get_status_code(c) : -1;
+    if (status != 200) {
+        ESP_LOGW(TAG, "search: %s, HTTP %d (%u KB free, %u KB in one piece)", esp_err_to_name(oe), status,
+                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
+                 (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) / 1024));
+    }
+    if (status == 200) {
         const int MAX = 24 * 1024;
         body = heap_caps_malloc(MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         int len = 0, r;
@@ -1064,13 +1084,13 @@ static void guide(void)
     char t[24], d[24], b[64];
     fmt_time(t, sizeof(t), secs);
     fmt_dist(d, sizeof(d), left);
-    snprintf(b, sizeof(b), "%s \xC2\xB7 %s", t, d);
+    snprintf(b, sizeof(b), "%s - %s", t, d);
     /* When you'll be there, big; what's left under it. */
     struct tm tm;
     if (muse_clock_now(&tm)) {
         lv_label_set_text(s_bar_sub, b);
-        int m = (tm.tm_hour * 60 + tm.tm_min + (int)((secs + 59) / 60)) % (24 * 60), h = m / 60 % 12 ? m / 60 % 12 : 12;
-        snprintf(b, sizeof(b), "%d:%02d %s", h, m % 60, m < 12 * 60 ? "AM" : "PM");
+        int m = (tm.tm_hour * 60 + tm.tm_min + (int)((secs + 59) / 60)) % (24 * 60);
+        muse_clock_hm_ampm(b, sizeof(b), m / 60, m % 60);
         lv_label_set_text(s_bar_main, b);
     } else {
         lv_label_set_text(s_bar_main, b);
@@ -1302,9 +1322,9 @@ void muse_nav_tick(void)
     case 0: snprintf(b, sizeof(b), "Directions"); break;
     case 1: snprintf(b, sizeof(b), "Finding the way..."); break;
     case 2:
-        if (s_time >= 3600) snprintf(b, sizeof(b), "%u h %u min \xC2\xB7 %.0f km%s", (unsigned)(s_time / 3600),
+        if (s_time >= 3600) snprintf(b, sizeof(b), "%u h %u min - %.0f km%s", (unsigned)(s_time / 3600),
                                      (unsigned)(s_time % 3600 / 60), s_dist / 1000.0, s_approx ? " ~" : "");
-        else snprintf(b, sizeof(b), "%u min \xC2\xB7 %.1f km%s", (unsigned)((s_time + 59) / 60), s_dist / 1000.0,
+        else snprintf(b, sizeof(b), "%u min - %.1f km%s", (unsigned)((s_time + 59) / 60), s_dist / 1000.0,
                       s_approx ? " ~" : "");
         break;
     default: snprintf(b, sizeof(b), "%s", s_err); break;
@@ -1327,7 +1347,18 @@ void muse_nav_poll(bool (*open_maps)(void))
         show_results();
     }
     if (s_req.pending) {
-        if (!open_maps || !open_maps() || !s_card) return;   /* Maps first */
+        static int64_t waiting_since;
+        int64_t now = esp_timer_get_time();
+        if (!waiting_since) waiting_since = now;
+        if (!open_maps || !open_maps() || !s_card) {   /* Maps first */
+            if (now - waiting_since > 8000000) {   /* it didn't come up (no pack, no memory): say so */
+                waiting_since = 0;
+                req_finish(false, muse_map_box((double[4]){ 0 }) ? "Maps couldn't open: not enough memory"
+                                                                  : "no maps on the card");
+            }
+            return;
+        }
+        waiting_since = 0;
         s_req.pending = false;
         if (!start_search(s_req.dest)) {
             req_finish(false, "busy searching");
