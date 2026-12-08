@@ -38,8 +38,21 @@
 
 /* GPS, else the Wi-Fi fix (muse_locate.c) while it's recent; the weather
  * falls back to the IP address's place without either. */
+/* A place set by hand for the weather, in place of GPS and Wi-Fi: Stratford,
+ * Ontario, for the demo there (2026-12-08). An empty name turns it off. */
+#define WX_FIXED_NAME "Stratford"
+#define WX_FIXED_LAT 43.3701
+#define WX_FIXED_LON (-80.9822)
+
+static const char *fixed_name(void) { return WX_FIXED_NAME; }
+
 static bool gps_location(double *lat, double *lon)
 {
+    if (WX_FIXED_NAME[0]) {
+        *lat = WX_FIXED_LAT;
+        *lon = WX_FIXED_LON;
+        return true;
+    }
     buddy_gps_status_t g;
     buddy_gps_status(&g);
     if (g.fix.valid) {
@@ -59,6 +72,7 @@ void muse_weather_start(void)
 {
     buddy_weather_start(&(buddy_weather_config_t){
         .location = gps_location,
+        .location_name = fixed_name,
         .online = online,
         .paused = muse_ui_dark,
         .cache_path = "/sdcard/weather.json",

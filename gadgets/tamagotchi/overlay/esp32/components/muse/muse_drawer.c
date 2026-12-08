@@ -145,6 +145,8 @@ void muse_drawer_tick(void)
 
 bool muse_drawer_in_app(void) { return s_open != NULL; }
 
+const char *muse_drawer_open_name(void) { return s_open ? s_open->name : NULL; }
+
 void muse_drawer_close_app(void)
 {
     /* All the way out: an app can have pages on top of its own. */

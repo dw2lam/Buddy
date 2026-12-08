@@ -34,10 +34,11 @@
 #define PILL_W 132
 #define PILL_H 44
 
-#define SCROLL_H 262
+#define SCROLL_H 300   /* down to just above Reply and Clear */
 #define ROUND 68
 
 static lv_obj_t *s_title;
+static lv_obj_t *s_dots;   /* still answering: three dots breathing where Reply and Clear will be */
 static lv_obj_t *s_card, *s_scroll, *s_text, *s_sheet, *s_ta, *s_actions, *s_answer, *s_mic, *s_keys;
 static bool s_talking;   /* the card's mic is held */
 static bool s_rec_live;  /* ... and the voice task has started recording */
@@ -90,9 +91,32 @@ static void show_actions(bool answering)
     lv_obj_set_flag(s_answer, LV_OBJ_FLAG_HIDDEN, !answering);
 }
 
+/* The reply in the biggest type it fits the card in without scrolling,
+ * down to the subheadline; only past that does it scroll. Short replies sit
+ * centred in the big type, longer ones read from the left. */
+static void fit_text(void)
+{
+    static const bui_text_style_t SIZES[] = { BUI_TITLE, BUI_HEADLINE, BUI_BODY, BUI_SUBHEADLINE };
+    int room = SCROLL_H - 24;   /* the scroll's bottom padding */
+    for (size_t i = 0; i < sizeof(SIZES) / sizeof(SIZES[0]); i++) {
+        lv_obj_set_style_text_font(s_text, bui_font(SIZES[i]), 0);
+        lv_obj_set_style_text_align(s_text, i == 0 ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_update_layout(s_scroll);
+        if (lv_obj_get_height(s_text) <= room) return;
+    }
+}
+
+static void dot_opa(void *obj, int32_t v) { lv_obj_set_style_bg_opa(obj, (lv_opa_t)v, 0); }
+
+static void show_dots(bool on)
+{
+    if (s_dots) lv_obj_set_flag(s_dots, LV_OBJ_FLAG_HIDDEN, !on);
+}
+
 /* The reply in the middle of its space while it's short, from the top once it scrolls. */
 static void place_text(void)
 {
+    fit_text();
     lv_obj_update_layout(s_scroll);
     int h = lv_obj_get_height(s_text);
     lv_obj_set_y(s_text, h < SCROLL_H ? (SCROLL_H - h) / 2 - 12 : 0);
@@ -228,6 +252,33 @@ void muse_reply_build(lv_obj_t *face)
     pill(s_actions, "Reply", bui_accent(), -(PILL_W / 2 + 8), on_reply);
     pill(s_actions, "Clear", 0x2c2c2e, PILL_W / 2 + 8, on_clear);
 
+    s_dots = lv_obj_create(s_card);
+    lv_obj_remove_style_all(s_dots);
+    lv_obj_set_size(s_dots, 3 * 12 + 2 * 10, 12);
+    lv_obj_align(s_dots, LV_ALIGN_BOTTOM_MID, 0, -52);
+    lv_obj_remove_flag(s_dots, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_dots, LV_OBJ_FLAG_HIDDEN);
+    for (int i = 0; i < 3; i++) {
+        lv_obj_t *d = lv_obj_create(s_dots);
+        lv_obj_remove_style_all(d);
+        lv_obj_set_size(d, 12, 12);
+        lv_obj_set_pos(d, i * 22, 0);
+        lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(d, lv_color_hex(bui_accent()), 0);
+        lv_obj_set_style_bg_opa(d, LV_OPA_30, 0);
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, d);
+        lv_anim_set_exec_cb(&a, dot_opa);
+        lv_anim_set_values(&a, LV_OPA_20, LV_OPA_COVER);
+        lv_anim_set_duration(&a, 450);
+        lv_anim_set_playback_duration(&a, 450);
+        lv_anim_set_delay(&a, i * 180);
+        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+        lv_anim_start(&a);
+    }
+
     /* Answering: hold the mic to talk, or type. */
     s_answer = lv_obj_create(s_card);
     lv_obj_remove_style_all(s_answer);
@@ -287,8 +338,9 @@ void muse_reply_tick(void)
         cap_ver = 0;
         shown = true;
     }
+    show_dots(shown && speaking);   /* still coming: dots; done: Reply and Clear */
     if (shown) {
-        const char *t = speaking ? "SPEAKING" : "MUSE";
+        const char *t = "MUSE";   /* the dots say it's still coming; there may be no speech */
         if (strcmp(lv_label_get_text(s_title), t)) lv_label_set_text(s_title, t);
         bool acts = lv_obj_has_flag(s_actions, LV_OBJ_FLAG_HIDDEN) && lv_obj_has_flag(s_answer, LV_OBJ_FLAG_HIDDEN);
         if (!speaking && acts) show_actions(false);
@@ -308,10 +360,7 @@ void muse_reply_tick(void)
     muse_hatch_last_reply(s_buf, REPLY_MAX);
     if (!s_buf[0]) return;
     live = false;
-    size_t n = strlen(s_buf);
-    lv_label_set_text(s_text, s_buf);
-    lv_obj_set_style_text_font(s_text, bui_font(n < 160 ? BUI_TITLE : BUI_HEADLINE), 0);
-    lv_obj_set_style_text_align(s_text, n < 160 ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_LEFT, 0);
+    lv_label_set_text(s_text, s_buf);   /* place_text() fits its size */
     lv_obj_set_style_text_color(s_text, lv_color_white(), 0);
     place_text();
     if (!shown) open_card();   /* a typed turn's reply, or one that came while away */

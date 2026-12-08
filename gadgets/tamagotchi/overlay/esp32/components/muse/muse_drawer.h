@@ -40,6 +40,8 @@ void muse_drawer_build(lv_obj_t *tile);
 void muse_drawer_rebuild(void);
 void muse_drawer_tick(void);
 bool muse_drawer_in_app(void);
+/* The open app's name, or NULL. */
+const char *muse_drawer_open_name(void);
 void muse_drawer_close_app(void);
 void muse_drawer_open(const muse_app_t *app);
 void muse_drawer_open_named(const char *name);

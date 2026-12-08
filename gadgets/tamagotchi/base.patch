@@ -661,7 +661,7 @@ index d048e27..b8312d8 100644
      version: "^1.0.6"
      rules:
 diff --git a/esp32/components/muse/muse_app.c b/esp32/components/muse/muse_app.c
-index d27f69e..81ac019 100644
+index d27f69e..6b8fb86 100644
 --- a/esp32/components/muse/muse_app.c
 +++ b/esp32/components/muse/muse_app.c
 @@ -22,13 +22,17 @@
@@ -682,7 +682,7 @@ index d27f69e..81ac019 100644
  #include "muse_ui.h"
  #include "muse_voice.h"
  #include "muse_wifi.h"
-@@ -39,8 +43,25 @@
+@@ -39,8 +43,29 @@
  #include "muse_review.h"
  #endif
  
@@ -696,6 +696,10 @@ index d27f69e..81ac019 100644
 +#include "buddy_sd.h"
 +#include "muse_apps.h"
 +#include "muse_buttons.h"
++
++/* GPS off for now (David, 2026-12-08): nothing reads the BE-220, so Maps and
++ * the way back have no fix. 1 turns it back on. */
++#define MUSE_GPS_ON 0
 +#endif
 +
  static const char *TAG = "muse";
@@ -708,7 +712,7 @@ index d27f69e..81ac019 100644
  /* Applies saved settings to hardware; runs in whichever task changed them. */
  static void on_setting(muse_setting_t what)
  {
-@@ -67,6 +88,27 @@ static void on_setting(muse_setting_t what)
+@@ -67,6 +92,27 @@ static void on_setting(muse_setting_t what)
  
  const muse_board_t *muse_board;
  
@@ -736,7 +740,7 @@ index d27f69e..81ac019 100644
  void muse_app_run(const muse_board_t *board)
  {
      muse_board = board;
-@@ -74,11 +116,16 @@ void muse_app_run(const muse_board_t *board)
+@@ -74,11 +120,16 @@ void muse_app_run(const muse_board_t *board)
      ESP_ERROR_CHECK(board->init());
      ESP_ERROR_CHECK(muse_settings_init());
      muse_settings_set_listener(on_setting);
@@ -753,7 +757,7 @@ index d27f69e..81ac019 100644
  #if CONFIG_MUSE_LATIN_FONT
      muse_text_keep_latin();   /* before the first caption, so it keeps its accents */
  #endif
-@@ -88,6 +135,17 @@ void muse_app_run(const muse_board_t *board)
+@@ -88,6 +139,17 @@ void muse_app_run(const muse_board_t *board)
  #if CONFIG_MUSE_VIDEO_WIFI
      muse_video_wifi_start();
  #endif
@@ -771,7 +775,7 @@ index d27f69e..81ac019 100644
      ESP_ERROR_CHECK(muse_ui_start());
      ESP_LOGI(TAG, "UI built: free internal %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
  
-@@ -100,6 +158,14 @@ void muse_app_run(const muse_board_t *board)
+@@ -100,6 +162,14 @@ void muse_app_run(const muse_board_t *board)
          ESP_LOGI(TAG, "display-only board: no microphone or speaker");
          muse_state_set_mode(MUSE_MODE_IDLE);
          muse_state_set_caption("%s", "");
@@ -786,7 +790,7 @@ index d27f69e..81ac019 100644
      } else if (muse_voice_start(q) != ESP_OK) {
          ESP_LOGE(TAG, "voice pipeline unavailable");
      } else {
-@@ -107,6 +173,29 @@ void muse_app_run(const muse_board_t *board)
+@@ -107,6 +177,37 @@ void muse_app_run(const muse_board_t *board)
          muse_state_set_caption("%s", "");   /* the button icons say how to talk */
      }
  
@@ -796,12 +800,20 @@ index d27f69e..81ac019 100644
 +        .clk = BUDDY_SD_CLK, .cmd = BUDDY_SD_CMD, .d0 = BUDDY_SD_D0,
 +        .paused = muse_ui_dark, .stack_in_psram = true,
 +    });
++#if MUSE_GPS_ON
 +    /* Baud 0: the BE-220's default isn't published, so it's found by listening. */
 +    buddy_gps_start(&(buddy_gps_config_t){
 +        .uart = BUDDY_GPS_UART, .rx_gpio = BUDDY_GPS_RX, .tx_gpio = BUDDY_GPS_TX,
 +        .baud = 0, .stack_in_psram = true,
 +    });
 +    buddy_gps_set_led(0, 0);   /* David: the module's blue light off (">gps.led=PERIOD,ON" to use it) */
++#else
++    /* No module: a standing fix at the demo's start, the University of
++     * Waterloo's Stratford campus (125 St. Patrick St), for Maps, directions
++     * and the weather. */
++    buddy_gps_set_mock(true, 43.36794, -80.98211);
++    ESP_LOGI(TAG, "GPS off (MUSE_GPS_ON 0): a mock fix at the Stratford campus");
++#endif
 +    /* The avatar leans with it, and picking it up wakes the screen. */
 +    buddy_imu_start(&(buddy_imu_config_t){
 +        .bus = bsp_i2c_get_handle(), .paused = imu_idle, .on_move = muse_input_moved, .stack_in_psram = true,
@@ -1155,8 +1167,26 @@ index 48f0e25..bb08356 100644
  void muse_hatch_text_cancel(void);
  
  /*
+diff --git a/esp32/components/muse/muse_chat_priv.h b/esp32/components/muse/muse_chat_priv.h
+index 49f5e64..fc80de0 100644
+--- a/esp32/components/muse/muse_chat_priv.h
++++ b/esp32/components/muse/muse_chat_priv.h
+@@ -96,9 +96,12 @@ size_t muse_hatch_base64(const uint8_t *in, size_t n, char *out);
+  * of wrapped lines holding byte `at` of `text` (false if there's no text). */
+ void muse_hatch_tail_words(const char *src, char *out, size_t cap);
+ bool muse_hatch_caption_at(const char *text, size_t at, char *out, size_t cap);
++/* Whether text runs past its first page (muse_chat_text.c). */
++bool muse_hatch_first_page_full(const char *text);
++
++#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+ /* Manual pages, with the same word/UTF-8 wrapping as automatic captions.
+  * Returns the total number of pages; page is clamped to that range. */
+-#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+ int muse_chat_caption_page(const char *text, int page, char *out, size_t cap);
+ #endif
+ 
 diff --git a/esp32/components/muse/muse_chat_session.cpp b/esp32/components/muse/muse_chat_session.cpp
-index 256b5b2..60b72a0 100644
+index 256b5b2..084ff1f 100644
 --- a/esp32/components/muse/muse_chat_session.cpp
 +++ b/esp32/components/muse/muse_chat_session.cpp
 @@ -58,6 +58,9 @@
@@ -1169,7 +1199,17 @@ index 256b5b2..60b72a0 100644
  #include "esp_random.h"
  #include "esp_timer.h"
  #include "esp_tls.h"
-@@ -136,9 +139,9 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
+@@ -126,8 +129,7 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
+ /* The part of a message's kept text the automatic captions pace and show. */
+ #define CAPTION_LEN(text) strnlen((text), CAPTION_TEXT - 1)
+ #define SPEECH_CHARS_PER_S 14              /* until the speech's length is known */
+-#define TEXT_CHARS_PER_S 16                /* speaker off: reading pace, a little over speech */
+-#define TEXT_HOLD_S 2                      /* speaker off: how long a message's last lines stay up */
++#define TEXT_HOLD_S 1                      /* speaker off: a moment between a message and the next */
+ 
+ #define PING_US (20 * 1000000LL)
+ #define DEAD_US (60 * 1000000LL)           /* nothing from the server, pongs included */
+@@ -136,9 +138,9 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
  #define AUTO_RETRY_MAX_US (120 * 1000000LL)
  #define FINAL_TIMEOUT_US (15 * 1000000LL)  /* release -> final transcript */
  #define REPLY_TIMEOUT_US (60 * 1000000LL)  /* chat posted -> first assistant message */
@@ -1181,7 +1221,7 @@ index 256b5b2..60b72a0 100644
  #define TEXT_REPLY_TIMEOUT_US (5 * 60 * 1000000LL)   /* typed turns: agents can work a while */
  #define TEXT_TURN_CAP_US (15 * 60 * 1000000LL)
  #define TEXT_BUSY_HOLD_US (5 * 60 * 1000000LL)
-@@ -155,7 +158,7 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
+@@ -155,7 +157,7 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
  
  /* ---- Voice task <-> session task ---- */
  
@@ -1190,7 +1230,7 @@ index 256b5b2..60b72a0 100644
  
  struct cmd_t {
      cmd_type_t type;
-@@ -993,8 +996,73 @@ static void turn_reset_streams(void)
+@@ -993,8 +995,73 @@ static void turn_reset_streams(void)
      }
  }
  
@@ -1264,7 +1304,7 @@ index 256b5b2..60b72a0 100644
      turn_reset_streams();
      s_turn.phase = P_IDLE;
      s_turn.dict_id = s_turn.chat_id = 0;
-@@ -1006,6 +1074,7 @@ static void turn_finish(void)
+@@ -1006,6 +1073,7 @@ static void turn_finish(void)
  static void turn_fail(const char *why)
  {
      ESP_LOGW(TAG, "turn failed: %s", why);
@@ -1272,7 +1312,7 @@ index 256b5b2..60b72a0 100644
      if (s_turn.text) {
          muse_hatch_console("error", why, nullptr);
      }
-@@ -1016,6 +1085,7 @@ static void turn_fail(const char *why)
+@@ -1016,6 +1084,7 @@ static void turn_fail(const char *why)
  /* Ends the turn once its reply is in; `complete` is false when it was cut off. */
  static void turn_done(bool complete)
  {
@@ -1280,7 +1320,7 @@ index 256b5b2..60b72a0 100644
      if (s_turn.text) {
          muse_hatch_console("done", nullptr, "\"messages\":%d,\"complete\":%s", s_turn.nmsgs,
                             complete ? "true" : "false");
-@@ -1047,6 +1117,7 @@ static bool turn_start(uint32_t gen, bool text)
+@@ -1047,6 +1116,7 @@ static bool turn_start(uint32_t gen, bool text)
  #endif
      s_turn.text = text;
      s_turn.tts_msg = -1;
@@ -1288,7 +1328,7 @@ index 256b5b2..60b72a0 100644
      memset(s_marks, 0, sizeof(s_marks));
      s_reply_shown[0] = '\0';
      s_turn.start_us = now_us();
-@@ -1266,6 +1337,22 @@ static void post_chat(const char *text)
+@@ -1266,6 +1336,22 @@ static void post_chat(const char *text)
      send_chat(text, "text", true);
  }
  
@@ -1311,17 +1351,58 @@ index 256b5b2..60b72a0 100644
  /* A typed turn: the text goes straight to the chat. */
  static void text_begin(const char *text)
  {
-@@ -1447,6 +1534,9 @@ static void message_done(int i, const char *final_text)
+@@ -1424,10 +1510,16 @@ static void append_text(msg_t &m, const char *text)
+  * speech starts with, so they can be read while the audio is on its way.
+  * The spoken captions carry on from there.
+  */
+-static void show_reply_start(const msg_t &m)
++static void show_reply_start(const msg_t &m, bool streaming = false)
+ {
+     char line[EV_TEXT];
+     if (s_turn.texts) {
++        /* Coming in: shown once its first page is whole, not a word at a time
++         * (the page would rewrap as it grows). A short reply shows when its
++         * speech starts. */
++        if (streaming && !muse_hatch_first_page_full(s_turn.texts + (&m - s_turn.msgs) * TEXT_MAX)) {
++            return;
++        }
+         if (!muse_hatch_caption_at(s_turn.texts + (&m - s_turn.msgs) * TEXT_MAX, 0, line, sizeof(line))) {
+             return;
+         }
+@@ -1447,6 +1539,12 @@ static void message_done(int i, const char *final_text)
          return;
      }
      m.done = true;
 +    if (!s_turn.text) {
 +        reply_add(final_text && final_text[0] ? final_text : s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr);
++        /* Up on the screen whole as soon as it's in, as in the Muse app,
++         * rather than once the turn's speech or reading time is over. */
++        reply_publish();
 +    }
      mark(M_DONE);
  #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
      /* Keep complete final text, rather than the 1 KB automatic-caption copy. */
-@@ -1568,13 +1658,20 @@ static void on_chat_ack(stream_t *s)
+@@ -1472,6 +1570,10 @@ static void message_done(int i, const char *final_text)
+         m.tts = TTS_QUEUED;
+     }
+     ESP_LOGI(TAG, "message %s done (%u chars)", m.id, (unsigned)m.len);
++    {   /* the reply's start, for checking Muse's answers on the console */
++        const char *said = final_text && final_text[0] ? final_text : s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;
++        if (said) ESP_LOGI(TAG, "said: %.200s", said);
++    }
+ }
+ 
+ static const char *msg_id(cJSON *payload, cJSON *event)
+@@ -1547,7 +1649,7 @@ static void on_event(cJSON *line)
+         } else if (text && text[0]) {
+             mark(M_TEXT);
+             append_text(m, text);
+-            show_reply_start(m);   /* ignored once the speech starts */
++            show_reply_start(m, true);   /* ignored once the speech starts */
+         }
+     } else if (done || full) {
+         const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "display_text"));
+@@ -1568,13 +1670,20 @@ static void on_chat_ack(stream_t *s)
      cJSON *result = cJSON_GetObjectItem(root, "result");
      cJSON *obj = cJSON_IsObject(result) ? result : root;
      const char *keys[] = { "message_id", "reply_to_message_id" };
@@ -1343,7 +1424,7 @@ index 256b5b2..60b72a0 100644
      mark(M_ACK);
      ESP_LOGI(TAG, "chat/stream ack: user message %s", s_turn.user_ids[0]);
      cJSON_Delete(root);
-@@ -1608,6 +1705,26 @@ static void start_tts(void)
+@@ -1608,12 +1717,33 @@ static void start_tts(void)
           * end. decode() plays it at the speaker's volume, captions following,
           * and finishes the message once it's drained.
           */
@@ -1370,7 +1451,16 @@ index 256b5b2..60b72a0 100644
          m.pcm_start = s_turn.pcm_out;
          /* Paced to the text kept: a reply longer than CAPTION_TEXT shows what
           * was kept at reading pace, not stretched over the whole reply's time
-@@ -1649,6 +1766,37 @@ static void tts_end(stream_t *s, bool ok)
+          * (the Watcher keeps the rest for review). */
+-        size_t shown = s_turn.texts ? CAPTION_LEN(s_turn.texts + i * TEXT_MAX) : m.len;
+-        m.pcm_frames = (uint32_t)(shown * MIC_RATE / TEXT_CHARS_PER_S);
++        /* The screen shows the whole reply at once (muse_reply), so there's
++         * no reading time to wait out: only the short hold after it. */
++        m.pcm_frames = 0;
+         m.tts = TTS_ACTIVE;
+         s_turn.tts_msg = i;
+         s_turn.silent = true;
+@@ -1649,6 +1779,36 @@ static void tts_end(stream_t *s, bool ok)
      }
  }
  
@@ -1391,8 +1481,7 @@ index 256b5b2..60b72a0 100644
 +        if (done) {
 +            msg_t &m = s_turn.msgs[s_turn.tts_msg];
 +            if (failed && s_turn.pcm_out == m.pcm_start && !s_turn.mp3_len) {
-+                size_t shown = s_turn.texts ? CAPTION_LEN(s_turn.texts + s_turn.tts_msg * TEXT_MAX) : m.len;
-+                m.pcm_frames = (uint32_t)(shown * MIC_RATE / TEXT_CHARS_PER_S);
++                m.pcm_frames = 0;   /* shown whole at once, as without a key */
 +                s_turn.silent = true;
 +                ESP_LOGW(TAG, "no speech for message %s: shown instead", m.id);
 +            } else {
@@ -1408,7 +1497,7 @@ index 256b5b2..60b72a0 100644
  /* Speaker off: queues the shown message's silence while the reply buffer has room. */
  static void pace_silently(void)
  {
-@@ -2054,6 +2202,7 @@ static void handle(const cmd_t &cmd)
+@@ -2054,6 +2214,7 @@ static void handle(const cmd_t &cmd)
      case CMD_CANCEL:
          if (cmd.gen == s_turn.gen && !s_turn.text && s_turn.phase != P_IDLE) {
              ESP_LOGI(TAG, "turn cancelled");
@@ -1416,7 +1505,7 @@ index 256b5b2..60b72a0 100644
              turn_finish();
          }
          break;
-@@ -2065,6 +2214,12 @@ static void handle(const cmd_t &cmd)
+@@ -2065,6 +2226,12 @@ static void handle(const cmd_t &cmd)
          }
          free(cmd.text);
          break;
@@ -1429,7 +1518,7 @@ index 256b5b2..60b72a0 100644
      case CMD_TEXT_CANCEL:
          if (s_turn.text && s_turn.phase != P_IDLE) {
              turn_fail("CANCELLED");
-@@ -2137,6 +2292,9 @@ static void hatch_task(void *arg)
+@@ -2137,6 +2304,9 @@ static void hatch_task(void *arg)
          }
          if (s_turn.phase == P_WAIT_REPLY) {
              start_tts();
@@ -1439,7 +1528,7 @@ index 256b5b2..60b72a0 100644
              decode();
          }
          if (!s_connected) {
-@@ -2336,6 +2494,17 @@ extern "C" void muse_hatch_text_turn(char *text)
+@@ -2336,6 +2506,17 @@ extern "C" void muse_hatch_text_turn(char *text)
      }
  }
  
@@ -1457,7 +1546,7 @@ index 256b5b2..60b72a0 100644
  extern "C" void muse_hatch_text_cancel(void)
  {
      post(CMD_TEXT_CANCEL, 0);
-@@ -2353,6 +2522,21 @@ extern "C" muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
+@@ -2353,6 +2534,21 @@ extern "C" muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
      return MUSE_HATCH_EV_NONE;
  }
  
@@ -1479,6 +1568,32 @@ index 256b5b2..60b72a0 100644
  extern "C" bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
  {
      /* The message being spoken: the last one whose speech has started. */
+diff --git a/esp32/components/muse/muse_chat_text.c b/esp32/components/muse/muse_chat_text.c
+index dcfe8bb..01089cf 100644
+--- a/esp32/components/muse/muse_chat_text.c
++++ b/esp32/components/muse/muse_chat_text.c
+@@ -238,6 +238,21 @@ bool muse_hatch_caption_at(const char *text, size_t at, char *out, size_t cap)
+     }
+ }
+ 
++/* Whether `text` runs past its first page: then that page's lines are
++ * settled, and more text coming in won't rewrap them. */
++bool muse_hatch_first_page_full(const char *text)
++{
++    int cols, lines;
++    muse_state_page(text, &cols, &lines);
++    lines = lines > 1 ? lines : 1;
++    const char *p = text, *start;
++    size_t len;
++    for (int n = 0; n <= lines; n++) {
++        if (!next_line(&p, cols, s_caption_px, &start, &len)) return false;
++    }
++    return true;
++}
++
+ #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+ /*
+  * Pages of up to `lines` whole lines, each also fitting `cap` bytes (a page of
 diff --git a/esp32/components/muse/muse_console.c b/esp32/components/muse/muse_console.c
 index 9155ce0..a86df33 100644
 --- a/esp32/components/muse/muse_console.c
@@ -1534,7 +1649,7 @@ index a042333..7a80925 100644
  bool muse_console_write(const void *buf, size_t n);
  /* A USB host is reading the port. A UART bridge can't tell: false. */
 diff --git a/esp32/components/muse/muse_input.c b/esp32/components/muse/muse_input.c
-index 7c579bb..fb663a4 100644
+index 7c579bb..42e3559 100644
 --- a/esp32/components/muse/muse_input.c
 +++ b/esp32/components/muse/muse_input.c
 @@ -14,16 +14,34 @@
@@ -1721,14 +1836,15 @@ index 7c579bb..fb663a4 100644
          }
          return;
      }
-@@ -292,6 +373,55 @@ static void aux_key(bool pressed, bool edge)
+@@ -292,6 +373,47 @@ static void aux_key(bool pressed, bool edge)
   * still held once awake. A display-only board (no audio_init or mic_init)
   * runs no voice task to take presses off the queue, so there the press only
   * wakes, selects or confirms pairing. */
 +/* Talking needs the button held HOLD_TO_TALK_MS first: a brushed or
 + * mistaken press used to record a second of nothing and send it. Held that
-+ * long, the press is posted as before; let go sooner, nothing is. */
-+#define HOLD_TO_TALK_MS 2000
++ * long, the press is posted as before; let go sooner, nothing is. Short, so
++ * Muse is listening almost as soon as it's pressed (it was 2 s). */
++#define HOLD_TO_TALK_MS 250
 +static int64_t s_arm_at;       /* when a held press becomes talking; 0: none */
 +
 +/* Holding the talk button for a turn not yet started: Standby steps aside at
@@ -1747,12 +1863,9 @@ index 7c579bb..fb663a4 100644
 +static void release_talk(void)
 +{
 +    if (s_arm_at) {
-+        /* A tap (the face's mic opens the keyboard for one) says nothing. */
-+        if (s_arm_at - esp_timer_get_time() < (HOLD_TO_TALK_MS - 350) * 1000LL) {
-+            muse_state_set_hint("HOLD FOR 2 SECONDS TO TALK");
-+        } else {
-+            muse_state_set_hint("");
-+        }
++        /* Let go before it started: a tap (the face's mic opens the keyboard
++         * for one), which says nothing. */
++        muse_state_set_hint("");
 +        s_arm_at = 0;
 +        return;
 +    }
@@ -1762,12 +1875,6 @@ index 7c579bb..fb663a4 100644
 +/* Each poll: a press held long enough starts the turn. */
 +static void arm_check(void)
 +{
-+    /* Past a tap: say what's coming. */
-+    static int64_t hinted;
-+    if (s_arm_at && hinted != s_arm_at && s_arm_at - esp_timer_get_time() < (HOLD_TO_TALK_MS - 350) * 1000LL) {
-+        hinted = s_arm_at;
-+        muse_state_set_hint("KEEP HOLDING TO TALK");
-+    }
 +    if (s_arm_at && esp_timer_get_time() >= s_arm_at) {
 +        s_arm_at = 0;
 +        post(MUSE_PTT_DOWN, s_arm_waking);
@@ -1777,7 +1884,7 @@ index 7c579bb..fb663a4 100644
  static void talk_button(unsigned ev)
  {
      bool talk_down = s_talk_down;
-@@ -301,9 +431,7 @@ static void talk_button(unsigned ev)
+@@ -301,9 +423,7 @@ static void talk_button(unsigned ev)
       * can land just before the next press; keep them ordered. */
      bool released = ev & MUSE_BTN_TALK_RELEASE;
      if ((talk_down || swallow) && released) {
@@ -1788,7 +1895,7 @@ index 7c579bb..fb663a4 100644
          talk_down = swallow = false;
          released = false;
      }
-@@ -315,7 +443,7 @@ static void talk_button(unsigned ev)
+@@ -315,7 +435,7 @@ static void talk_button(unsigned ev)
          } else if (muse_state_asleep()) {
              set_asleep(false, muse_board->talk_button);
              if (voice) {
@@ -1797,7 +1904,7 @@ index 7c579bb..fb663a4 100644
                  talk_down = true;
              } else {
                  swallow = true;
-@@ -325,7 +453,7 @@ static void talk_button(unsigned ev)
+@@ -325,7 +445,7 @@ static void talk_button(unsigned ev)
              if (!muse_board->keyboard) muse_menu_key(MUSE_MENU_SELECT);
              swallow = true;
          } else if (voice) {
@@ -1806,7 +1913,7 @@ index 7c579bb..fb663a4 100644
              talk_down = true;
          } else {
              muse_state_poke();
-@@ -333,9 +461,7 @@ static void talk_button(unsigned ev)
+@@ -333,9 +453,7 @@ static void talk_button(unsigned ev)
          }
      }
      if ((talk_down || swallow) && released) {
@@ -1817,7 +1924,7 @@ index 7c579bb..fb663a4 100644
          talk_down = swallow = false;
      }
      s_talk_down = talk_down;
-@@ -440,6 +566,10 @@ static void check_sleep(void)
+@@ -440,6 +558,10 @@ static void check_sleep(void)
          return;
      }
      if (muse_voice_in_call()) return;
@@ -1828,7 +1935,7 @@ index 7c579bb..fb663a4 100644
      int after = muse_settings_sleep_s();
      float mode_t;
      if (after && !muse_state_asleep() && muse_state_mode(&mode_t) == MUSE_MODE_IDLE
-@@ -448,6 +578,36 @@ static void check_sleep(void)
+@@ -448,6 +570,36 @@ static void check_sleep(void)
      }
  }
  
@@ -1865,7 +1972,7 @@ index 7c579bb..fb663a4 100644
  static void set_cpu_low(bool low)
  {
  #if CONFIG_PM_ENABLE
-@@ -528,12 +688,19 @@ bool muse_input_cpu_pd(void)
+@@ -528,12 +680,19 @@ bool muse_input_cpu_pd(void)
   * at the crystal clock a long line of serial output can stall the USB console
   * until the host reopens the port.
   */
@@ -1886,7 +1993,7 @@ index 7c579bb..fb663a4 100644
      if (pause == paused && want_low == s_cpu_low) {
          return paused;
      }
-@@ -548,7 +715,7 @@ static bool update_power(void)
+@@ -548,7 +707,7 @@ static bool update_power(void)
      }
      paused = pause;
      s_cpu_low = want_low;
@@ -1895,7 +2002,7 @@ index 7c579bb..fb663a4 100644
                          : paused  ? "display paused (USB host: CPU at full speed)"
                                    : "full power");
      return paused;
-@@ -678,6 +845,21 @@ static void input_task(void *arg)
+@@ -678,6 +837,21 @@ static void input_task(void *arg)
  #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
          watcher_buttons(ev);
  #endif
@@ -1917,7 +2024,7 @@ index 7c579bb..fb663a4 100644
          keyboard_buttons(ev);
          dedicated_buttons(ev);
          /* A latched key (the 1.75's PMU) can report press and release in the
-@@ -708,8 +890,18 @@ static void input_task(void *arg)
+@@ -708,8 +882,18 @@ static void input_task(void *arg)
              s_power_off_requested = false;
              power_off();
          }
@@ -1936,7 +2043,7 @@ index 7c579bb..fb663a4 100644
          if (now - checked >= pdMS_TO_TICKS(SLEEP_CHECK_MS)) {
              checked = now;
              check_sleep();
-@@ -721,6 +913,7 @@ static void input_task(void *arg)
+@@ -721,6 +905,7 @@ static void input_task(void *arg)
              if (muse_board->read_power && muse_board->read_power(&p) == ESP_OK) {
                  muse_state_set_power(&p);
                  muse_battery_note_power(&p, muse_state_on_battery());
@@ -1944,7 +2051,7 @@ index 7c579bb..fb663a4 100644
              }
          }
  
-@@ -733,7 +926,9 @@ static void input_task(void *arg)
+@@ -733,7 +918,9 @@ static void input_task(void *arg)
          if (paused && muse_board->wait_buttons) {
              muse_board->wait_buttons(napping ? NAP_WAIT_MS : REST_WAIT_MS);
          } else {
@@ -1955,7 +2062,7 @@ index 7c579bb..fb663a4 100644
          }
      }
  }
-@@ -843,6 +1038,17 @@ static void set_face(const char *name)
+@@ -843,6 +1030,17 @@ static void set_face(const char *name)
   * Console-only commands; false for setup commands. Their buffers are taken
   * per command: without PSRAM, static ones would hold internal RAM for good.
   */
@@ -1973,7 +2080,7 @@ index 7c579bb..fb663a4 100644
  static bool console_command(char *line, bool whole)
  {
      if (whole && s_console_hook && s_console_hook(line)) {
-@@ -880,6 +1086,612 @@ static bool console_command(char *line, bool whole)
+@@ -880,6 +1078,620 @@ static bool console_command(char *line, bool whole)
          return true;
      }
  #endif
@@ -2155,6 +2262,14 @@ index 7c579bb..fb663a4 100644
 +        muse_board->display_lock(-1);
 +        muse_charge_simulate(atoi(line + 7));
 +        muse_board->display_unlock();
++        return true;
++    }
++    if (!strncmp(line, "torch=", 6)) {
++        /* As Muse's device.flashlight would: torch=0 off, torch=1..100 on at that brightness. */
++        extern void muse_quick_torch_request(int pct);
++        muse_quick_torch_request(atoi(line + 6));
++        printf("@torch %d\n", atoi(line + 6));
++        fflush(stdout);
 +        return true;
 +    }
 +    if (!strncmp(line, "nav=", 4)) {
@@ -3373,10 +3488,18 @@ index 44174f5..fc1ff36 100644
  {
      s.ble_on = on;
 diff --git a/esp32/components/muse/muse_settings.h b/esp32/components/muse/muse_settings.h
-index da6acf0..9ff1139 100644
+index da6acf0..ede597e 100644
 --- a/esp32/components/muse/muse_settings.h
 +++ b/esp32/components/muse/muse_settings.h
-@@ -62,8 +62,88 @@ int muse_settings_sleep_s(void);        /* 0 = never */
+@@ -31,6 +31,7 @@
+ 
+ #define MUSE_SSID_MAX 32
+ #define MUSE_PASS_MAX 64
++#define MUSE_WIFI_ID_MAX 64   /* an enterprise network's username */
+ #define MUSE_HOST_MAX 63
+ #define MUSE_VM_MAX 63
+ #define MUSE_TOKEN_MAX 1023
+@@ -62,8 +63,88 @@ int muse_settings_sleep_s(void);        /* 0 = never */
  /* Reply text size on small screens with full-screen replies. */
  enum { MUSE_TEXT_SMALL, MUSE_TEXT_MEDIUM, MUSE_TEXT_LARGE };
  int muse_settings_text_size(void);
@@ -3465,7 +3588,7 @@ index da6acf0..9ff1139 100644
  /* StopWatch: false selects realtime PTT; true selects voice notes only. */
  bool muse_settings_voice_notes(void);
  void muse_settings_set_voice_notes(bool on);
-@@ -82,6 +162,9 @@ void muse_settings_set_sleep_s(int secs);
+@@ -82,6 +163,9 @@ void muse_settings_set_sleep_s(int secs);
  void muse_settings_set_text_size(int size);
  void muse_settings_set_wifi_on(bool on);
  void muse_settings_set_ble_on(bool on);
@@ -3475,7 +3598,7 @@ index da6acf0..9ff1139 100644
  /* A network name is remembered first among the saved ones and joined now;
   * an empty ssid forgets every saved network. */
  void muse_settings_set_wifi(const char *ssid, const char *pass);
-@@ -89,3 +172,17 @@ void muse_settings_set_hatch_host(const char *host);
+@@ -89,3 +173,17 @@ void muse_settings_set_hatch_host(const char *host);
  void muse_settings_set_hatch_vm(const char *vm);
  /* append=true adds to the stored token (for chunked BLE writes). */
  esp_err_t muse_settings_set_hatch_token(const char *token, bool append);
@@ -3494,7 +3617,7 @@ index da6acf0..9ff1139 100644
 +int muse_settings_charge_view(void);   /* 0 off, 1 waves, 2 glow bar */
 +void muse_settings_set_charge_view(int style);
 diff --git a/esp32/components/muse/muse_settings_ui.c b/esp32/components/muse/muse_settings_ui.c
-index 20c46d3..2411377 100644
+index 20c46d3..f047f1b 100644
 --- a/esp32/components/muse/muse_settings_ui.c
 +++ b/esp32/components/muse/muse_settings_ui.c
 @@ -14,6 +14,12 @@
@@ -3567,13 +3690,18 @@ index 20c46d3..2411377 100644
  static lv_obj_t *s_home_wifi, *s_home_hatch, *s_home_ble, *s_home_sound, *s_home_sleep, *s_home_battery, *s_about;
  #if CONFIG_MUSE_VIDEO
  static lv_obj_t *s_home_camera;
-@@ -108,6 +116,17 @@ static int s_forget_armed = -1;
+@@ -107,6 +115,21 @@ static int s_saved_n = -1;   /* as listed; -1 before the first fill */
+ static int s_forget_armed = -1;
  static int64_t s_forget_armed_us;
  static char s_join_ssid[MUSE_SSID_MAX + 1];
- 
++/* Joining an enterprise network: the username typed before its password. */
++static char s_join_user[MUSE_WIFI_ID_MAX + 1];
++static bool s_join_ent;
++
 +/* A saved network's page. */
 +static char s_wnet_ssid[MUSE_SSID_MAX + 1];
 +static muse_wifi_saved_t s_wnet_opt;
++static lv_obj_t *s_wnet_user_val;          /* an enterprise network's username */
 +static lv_obj_t *s_wnet_status, *s_wnet_join, *s_wnet_cfg_val, *s_wnet_manual, *s_wnet_warn, *s_wnet_info,
 +    *s_wnet_forget_lbl;
 +static lv_obj_t *s_wnet_vals[4];          /* manual: address, mask, router, DNS */
@@ -3581,11 +3709,10 @@ index 20c46d3..2411377 100644
 +static int s_wnet_field;
 +static int64_t s_wnet_forget_armed_us;
 +static void open_network(const char *ssid);
-+
+ 
  /* Hatch page. */
  static lv_obj_t *s_hatch_status, *s_hatch_host, *s_hatch_vm, *s_hatch_token, *s_hatch_sdk_token;
- static lv_obj_t *s_link_status, *s_link_reset_lbl;
-@@ -131,6 +150,7 @@ static lv_obj_t *s_sleep_checks[SLEEP_COUNT], *s_sleep_rows[SLEEP_COUNT];
+@@ -131,6 +154,7 @@ static lv_obj_t *s_sleep_checks[SLEEP_COUNT], *s_sleep_rows[SLEEP_COUNT];
  static int s_sleep_shown = -1;
  
  /* Battery page. */
@@ -3593,7 +3720,7 @@ index 20c46d3..2411377 100644
  static lv_obj_t *s_batt_status, *s_batt_level, *s_batt_drain, *s_batt_full, *s_batt_off, *s_batt_slept, *s_batt_wakes,
      *s_batt_busy, *s_batt_awake;
  static int64_t s_batt_shown_us;
-@@ -139,6 +159,7 @@ static int64_t s_batt_shown_us;
+@@ -139,6 +163,7 @@ static int64_t s_batt_shown_us;
  static lv_obj_t *s_text_title, *s_text_ta;
  static lv_obj_t *s_text_kp;                 /* a screen under 2" */
  static lv_obj_t *s_text_kb, *s_text_show;   /* a bigger one */
@@ -3601,7 +3728,7 @@ index 20c46d3..2411377 100644
  static text_done_cb_t s_text_done;
  static lv_obj_t *s_text_back;
  
-@@ -157,11 +178,11 @@ static const lv_font_t *settings_font(const lv_font_t *font)
+@@ -157,11 +182,11 @@ static const lv_font_t *settings_font(const lv_font_t *font)
      if (!wide_layout()) {
          return font;
      }
@@ -3617,7 +3744,7 @@ index 20c46d3..2411377 100644
      }
      return font;
  }
-@@ -220,7 +241,7 @@ static void set_text(lv_obj_t *l, const char *text)
+@@ -220,7 +245,7 @@ static void set_text(lv_obj_t *l, const char *text)
  
  static lv_obj_t *note(lv_obj_t *list, const char *text)
  {
@@ -3626,7 +3753,7 @@ index 20c46d3..2411377 100644
      lv_obj_set_width(l, lv_pct(100));
      lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
      lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-@@ -269,7 +290,7 @@ static lv_obj_t *back_button(lv_obj_t *p)
+@@ -269,7 +294,7 @@ static lv_obj_t *back_button(lv_obj_t *p)
          lv_obj_align(b, LV_ALIGN_TOP_MID, -112, 28);
      }
      lv_obj_add_event_cb(b, on_back, LV_EVENT_CLICKED, NULL);
@@ -3635,7 +3762,7 @@ index 20c46d3..2411377 100644
                              COLOR_ACCENT, LV_SYMBOL_LEFT);
      lv_obj_center(arrow);
      return b;
-@@ -290,9 +311,8 @@ static lv_obj_t *page(lv_obj_t *tile, const char *title, bool back, lv_obj_t **l
+@@ -290,9 +315,8 @@ static lv_obj_t *page(lv_obj_t *tile, const char *title, bool back, lv_obj_t **l
      lv_obj_add_flag(p, LV_OBJ_FLAG_HIDDEN);
      catch_swipes(p);
  
@@ -3647,7 +3774,7 @@ index 20c46d3..2411377 100644
      lv_obj_align(t, LV_ALIGN_TOP_MID, 0, wide ? 24 : compact ? (back ? 12 : 8) : s_tiny ? 18 : 44);
      if (narrow_panel() && back) {
          single_line(t, muse_board->width - 56);
-@@ -336,7 +356,7 @@ static lv_obj_t *card(lv_obj_t *list, bool clickable)
+@@ -336,7 +360,7 @@ static lv_obj_t *card(lv_obj_t *list, bool clickable)
      lv_obj_t *c = clickable ? lv_button_create(list) : lv_obj_create(list);
      lv_obj_remove_style_all(c);
      lv_obj_set_size(c, lv_pct(100), wide_layout() ? 84 : s_tiny ? TINY_ROW_H : ROW_H);
@@ -3656,7 +3783,7 @@ index 20c46d3..2411377 100644
      lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
      lv_obj_set_style_bg_color(c, lv_color_hex(COLOR_CARD), 0);
      lv_obj_set_style_bg_color(c, lv_color_hex(COLOR_CARD_PRESSED), LV_STATE_PRESSED);
-@@ -361,14 +381,14 @@ static lv_obj_t *row(lv_obj_t *list, const char *icon, const char *text, lv_obj_
+@@ -361,14 +385,14 @@ static lv_obj_t *row(lv_obj_t *list, const char *icon, const char *text, lv_obj_
          const int inset = icon ? 28 : 0;
          const int text_w = stacked_text_w() - inset;
          if (icon) {
@@ -3674,7 +3801,7 @@ index 20c46d3..2411377 100644
              single_line(v, text_w);
              lv_obj_align(v, LV_ALIGN_LEFT_MID, inset, 11);
              *value_out = v;
-@@ -377,13 +397,13 @@ static lv_obj_t *row(lv_obj_t *list, const char *icon, const char *text, lv_obj_
+@@ -377,13 +401,13 @@ static lv_obj_t *row(lv_obj_t *list, const char *icon, const char *text, lv_obj_
          return c;
      }
      if (icon) {
@@ -3691,7 +3818,7 @@ index 20c46d3..2411377 100644
          lv_obj_set_style_max_width(v, 130, 0);
          lv_label_set_long_mode(v, LV_LABEL_LONG_MODE_DOTS);
          *value_out = v;
-@@ -397,16 +417,16 @@ static lv_obj_t *row(lv_obj_t *list, const char *icon, const char *text, lv_obj_
+@@ -397,16 +421,16 @@ static lv_obj_t *row(lv_obj_t *list, const char *icon, const char *text, lv_obj_
  static lv_obj_t *switch_row(lv_obj_t *list, const char *text, bool on, lv_event_cb_t cb)
  {
      lv_obj_t *c = card(list, false);
@@ -3712,7 +3839,7 @@ index 20c46d3..2411377 100644
      if (on) {
          lv_obj_add_state(sw, LV_STATE_CHECKED);
      }
-@@ -418,7 +438,7 @@ static lv_obj_t *button(lv_obj_t *list, const char *text, uint32_t color, lv_eve
+@@ -418,7 +442,7 @@ static lv_obj_t *button(lv_obj_t *list, const char *text, uint32_t color, lv_eve
  {
      lv_obj_t *b = card(list, true);
      lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -3721,7 +3848,7 @@ index 20c46d3..2411377 100644
      if (stacked_rows()) {
          single_line(l, stacked_text_w());
          lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-@@ -441,7 +461,7 @@ static lv_obj_t *slider(lv_obj_t *list, const char *text, int lo, int hi, int va
+@@ -441,7 +465,7 @@ static lv_obj_t *slider(lv_obj_t *list, const char *text, int lo, int hi, int va
      lv_obj_set_style_pad_ver(c, 6, 0);
      lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
  
@@ -3730,7 +3857,7 @@ index 20c46d3..2411377 100644
      label(c, font, COLOR_TEXT, text);
      lv_obj_t *v = label(c, font, COLOR_ACCENT, "");
      lv_obj_align(v, LV_ALIGN_TOP_RIGHT, 0, 0);
-@@ -489,25 +509,26 @@ static lv_obj_t *info_row(lv_obj_t *list, const char *text)
+@@ -489,25 +513,26 @@ static lv_obj_t *info_row(lv_obj_t *list, const char *text)
          lv_obj_set_layout(c, LV_LAYOUT_NONE);
          lv_obj_set_height(c, 60);
          const int text_w = stacked_text_w();
@@ -3762,7 +3889,7 @@ index 20c46d3..2411377 100644
      for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++) {
          if (*pages[i] == p) {
              *pages[i] = NULL;
-@@ -534,23 +555,48 @@ static void show(lv_obj_t *p)
+@@ -534,23 +559,48 @@ static void show(lv_obj_t *p)
          muse_voice_set_monitor(true);
      }
      muse_ui_set_swipe_enabled(p == s_home);
@@ -3813,7 +3940,7 @@ index 20c46d3..2411377 100644
  static void on_nav(lv_event_t *e)
  {
      const page_t *page = lv_event_get_user_data(e);
-@@ -595,7 +641,11 @@ static int text_field_h(void)
+@@ -595,7 +645,11 @@ static int text_field_h(void)
  
  static int text_field_y(void)
  {
@@ -3825,7 +3952,7 @@ index 20c46d3..2411377 100644
  }
  
  static int text_field_w(void)
-@@ -653,7 +703,7 @@ static void fit_show_button(bool password)
+@@ -653,7 +707,7 @@ static void fit_show_button(bool password)
      }
  }
  
@@ -3834,7 +3961,7 @@ index 20c46d3..2411377 100644
  {
      s_text_show = lv_button_create(s_text);
      lv_obj_remove_style_all(s_text_show);
-@@ -662,7 +712,23 @@ static void build_keyboard(void)
+@@ -662,7 +716,23 @@ static void build_keyboard(void)
      lv_obj_set_style_bg_opa(s_text_show, LV_OPA_COVER, 0);
      lv_obj_set_style_bg_color(s_text_show, lv_color_hex(COLOR_CARD), 0);
      lv_obj_add_event_cb(s_text_show, on_text_show, LV_EVENT_CLICKED, NULL);
@@ -3859,7 +3986,7 @@ index 20c46d3..2411377 100644
  
      /* Inside the circle, or across the rest of the screen. */
      s_text_kb = lv_keyboard_create(s_text);
-@@ -678,7 +744,7 @@ static void build_keyboard(void)
+@@ -678,7 +748,7 @@ static void build_keyboard(void)
      lv_obj_set_style_bg_opa(s_text_kb, LV_OPA_TRANSP, 0);
      lv_obj_set_style_pad_all(s_text_kb, 2, 0);
      lv_obj_set_style_pad_gap(s_text_kb, 4, 0);
@@ -3868,7 +3995,7 @@ index 20c46d3..2411377 100644
      lv_obj_set_style_bg_color(s_text_kb, lv_color_hex(COLOR_CARD), LV_PART_ITEMS);
      lv_obj_set_style_text_color(s_text_kb, lv_color_hex(COLOR_TEXT), LV_PART_ITEMS);
      lv_obj_set_style_radius(s_text_kb, 8, LV_PART_ITEMS);
-@@ -700,13 +766,13 @@ static void build_text_page(lv_obj_t *tile)
+@@ -700,13 +770,13 @@ static void build_text_page(lv_obj_t *tile)
      lv_obj_t *back = back_button(s_text);
  
      /* Between the back arrow and its mirror image. */
@@ -3884,7 +4011,7 @@ index 20c46d3..2411377 100644
      const lv_font_t *display_font = settings_font(font);
      int h = text_field_h(), border = 2;
      int pad = (h - 2 * border - lv_font_get_line_height(display_font)) / 2;
-@@ -725,7 +791,7 @@ static void build_text_page(lv_obj_t *tile)
+@@ -725,7 +795,7 @@ static void build_text_page(lv_obj_t *tile)
          /* Large panels keep a steady cursor. */
          lv_obj_set_style_anim_duration(s_text_ta, 0, LV_PART_CURSOR | LV_STATE_FOCUSED);
      }
@@ -3893,7 +4020,7 @@ index 20c46d3..2411377 100644
      lv_obj_set_style_text_color(s_text_ta, lv_color_hex(COLOR_DIM), LV_PART_TEXTAREA_PLACEHOLDER);
      lv_obj_add_state(s_text_ta, LV_STATE_FOCUSED);
      if (muse_board->epaper) {
-@@ -741,6 +807,16 @@ static void build_text_page(lv_obj_t *tile)
+@@ -741,6 +811,16 @@ static void build_text_page(lv_obj_t *tile)
          lv_obj_align(s_text_title, LV_ALIGN_TOP_MID, 0, 10);
      }
  
@@ -3910,7 +4037,7 @@ index 20c46d3..2411377 100644
      /* A full keyboard's keys are too small to hit on a screen under 2", or a narrow one. */
      if (muse_board->diagonal_in >= 2.0f && !narrow_panel()) {
          build_keyboard();
-@@ -752,7 +828,7 @@ static void build_text_page(lv_obj_t *tile)
+@@ -752,7 +832,7 @@ static void build_text_page(lv_obj_t *tile)
      int top = text_y(98);
      if (narrow_panel()) {
          /* Portrait panels need a header inside the screen, not the round layout. */
@@ -3919,7 +4046,7 @@ index 20c46d3..2411377 100644
          single_line(s_text_title, muse_board->width - 16);
          lv_obj_align(s_text_title, LV_ALIGN_TOP_MID, 0, 8);
          lv_obj_set_width(s_text_ta, muse_board->width - 60);
-@@ -780,6 +856,21 @@ static void build_text_page(lv_obj_t *tile)
+@@ -780,6 +860,21 @@ static void build_text_page(lv_obj_t *tile)
      lv_obj_add_event_cb(s_text_kp, on_text_ready, LV_EVENT_READY, NULL);
  }
  
@@ -3941,7 +4068,7 @@ index 20c46d3..2411377 100644
  /* The hint shows in the empty field, so keep it short. */
  static void open_text(const char *title, const char *initial, bool password, int max_len, const char *hint,
                        text_done_cb_t done, lv_obj_t *back)
-@@ -792,7 +883,10 @@ static void open_text(const char *title, const char *initial, bool password, int
+@@ -792,7 +887,10 @@ static void open_text(const char *title, const char *initial, bool password, int
      lv_textarea_set_password_mode(s_text_ta, password);
      lv_textarea_set_text(s_text_ta, initial ? initial : "");
      lv_textarea_set_placeholder_text(s_text_ta, hint ? hint : "");
@@ -3953,7 +4080,7 @@ index 20c46d3..2411377 100644
          muse_keypad_reset(s_text_kp, password);
      } else {
          lv_keyboard_set_mode(s_text_kb, LV_KEYBOARD_MODE_TEXT_LOWER);
-@@ -800,6 +894,7 @@ static void open_text(const char *title, const char *initial, bool password, int
+@@ -800,6 +898,7 @@ static void open_text(const char *title, const char *initial, bool password, int
      }
      s_text_done = done;
      s_text_back = back;
@@ -3961,7 +4088,77 @@ index 20c46d3..2411377 100644
      show(s_text);
  }
  
-@@ -858,18 +953,13 @@ static void on_wifi_other(lv_event_t *e)
+@@ -816,11 +915,42 @@ static void on_wifi_scan(lv_event_t *e)
+     muse_wifi_scan();
+ }
+ 
++/* Keeps a network's username with its other options (a new network starts
++ * from the defaults), before the join that needs it. */
++static void set_wifi_username(const char *ssid, const char *user)
++{
++    muse_wifi_saved_t saved[MUSE_WIFI_SAVED_MAX];
++    int n = muse_wifi_saved(saved, MUSE_WIFI_SAVED_MAX);
++    muse_wifi_saved_t o = { .auto_join = true };
++    for (int i = 0; i < n; i++) {
++        if (!strcmp(saved[i].ssid, ssid)) {
++            o = saved[i];
++            break;
++        }
++    }
++    strlcpy(o.ssid, ssid, sizeof(o.ssid));
++    strlcpy(o.identity, user, sizeof(o.identity));
++    muse_wifi_set_options(&o);
++}
++
+ static void on_wifi_pass(const char *pass)
+ {
++    if (s_join_ent) {
++        set_wifi_username(s_join_ssid, s_join_user);
++    }
+     muse_settings_set_wifi(s_join_ssid, pass);
+ }
+ 
++/* Enterprise: the username first, then the password. */
++static void on_wifi_user(const char *user)
++{
++    if (!user[0]) {
++        return;
++    }
++    strlcpy(s_join_user, user, sizeof(s_join_user));
++    open_text(s_join_ssid, "", true, MUSE_PASS_MAX, "Password", on_wifi_pass, s_wifi);
++}
++
+ static bool is_saved(const char *ssid)
+ {
+     for (int i = 0; i < s_saved_n; i++) {
+@@ -836,7 +966,17 @@ static void on_wifi_ap(lv_event_t *e)
+ {
+     const muse_wifi_ap_t *ap = &s_aps[(int)(intptr_t)lv_event_get_user_data(e)];
+     strlcpy(s_join_ssid, ap->ssid, sizeof(s_join_ssid));
+-    if (ap->secure) {
++    s_join_ent = ap->enterprise;
++    if (ap->enterprise) {
++        /* eduroam and the like: a username, like you@school.edu, then the password. */
++        const char *known = "";
++        for (int i = 0; i < s_saved_n; i++) {
++            if (!strcmp(s_saved[i].ssid, ap->ssid)) {
++                known = s_saved[i].identity;
++            }
++        }
++        open_text(ap->ssid, known, false, MUSE_WIFI_ID_MAX, "Username", on_wifi_user, s_wifi);
++    } else if (ap->secure) {
+         open_text(ap->ssid, "", true, MUSE_PASS_MAX, "Password", on_wifi_pass, s_wifi);
+     } else {
+         muse_settings_set_wifi(s_join_ssid, "");
+@@ -849,6 +989,7 @@ static void on_other_ssid(const char *ssid)
+         return;
+     }
+     strlcpy(s_join_ssid, ssid, sizeof(s_join_ssid));
++    s_join_ent = false;
+     open_text(ssid, "", true, MUSE_PASS_MAX, "Empty if it's open", on_wifi_pass, s_wifi);
+ }
+ 
+@@ -858,18 +999,13 @@ static void on_wifi_other(lv_event_t *e)
      open_text("Other network", "", false, MUSE_SSID_MAX, "Network name", on_other_ssid, s_wifi);
  }
  
@@ -3983,7 +4180,7 @@ index 20c46d3..2411377 100644
  }
  
  static bool same_saved(const muse_wifi_saved_t *a, int n)
-@@ -890,6 +980,7 @@ static void rebuild_saved_list(void)
+@@ -890,6 +1026,7 @@ static void rebuild_saved_list(void)
      muse_wifi_saved_t saved[MUSE_WIFI_SAVED_MAX];
      int n = muse_wifi_saved(saved, MUSE_WIFI_SAVED_MAX);
      if (same_saved(saved, n)) {
@@ -3991,7 +4188,7 @@ index 20c46d3..2411377 100644
          return;
      }
      memcpy(s_saved, saved, n * sizeof(saved[0]));
-@@ -913,12 +1004,13 @@ static void tick_saved_list(const muse_wifi_status_t *w)
+@@ -913,12 +1050,13 @@ static void tick_saved_list(const muse_wifi_status_t *w)
      for (int i = 0; i < s_saved_n; i++) {
          const char *text = "";
          uint32_t color = COLOR_DIM;
@@ -4009,7 +4206,7 @@ index 20c46d3..2411377 100644
          } else if (s_saved[i].hidden) {
              text = "Hidden";
          }
-@@ -973,10 +1065,210 @@ static bool sta_mac(uint8_t m[6])
+@@ -973,10 +1111,231 @@ static bool sta_mac(uint8_t m[6])
  #endif
  }
  
@@ -4107,6 +4304,23 @@ index 20c46d3..2411377 100644
 +    muse_settings_set_wifi(s_wnet_ssid, pass);   /* saves it and joins */
 +}
 +
++static void on_wnet_user_done(const char *user)
++{
++    if (!user[0]) {
++        return;
++    }
++    strlcpy(s_wnet_opt.identity, user, sizeof(s_wnet_opt.identity));
++    wnet_save();
++    set_text(s_wnet_user_val, s_wnet_opt.identity);
++    muse_wifi_join_saved(s_wnet_ssid);   /* sign in again as them */
++}
++
++static void on_wnet_user(lv_event_t *e)
++{
++    (void)e;
++    open_text(s_wnet_ssid, s_wnet_opt.identity, false, MUSE_WIFI_ID_MAX, "Username", on_wnet_user_done, s_wnet);
++}
++
 +static void on_wnet_pass(lv_event_t *e)
 +{
 +    (void)e;
@@ -4137,6 +4351,10 @@ index 20c46d3..2411377 100644
 +    lv_obj_t *sw = switch_row(list, "Auto-Join", s_wnet_opt.auto_join, on_wnet_auto);
 +    (void)sw;
 +    note(list, "Off: Muse joins it only when you pick it here.");
++    if (s_wnet_opt.identity[0]) {
++        row(list, LV_SYMBOL_EDIT, "Username", &s_wnet_user_val, on_wnet_user, NULL);
++        set_text(s_wnet_user_val, s_wnet_opt.identity);
++    }
 +    row(list, LV_SYMBOL_EDIT, "Password", NULL, on_wnet_pass, NULL);
 +
 +    note(list, "IP address");
@@ -4221,7 +4439,7 @@ index 20c46d3..2411377 100644
      s_shown_scan_gen = UINT32_MAX;   /* the lists start empty */
      s_saved_n = -1;
      s_forget_armed = -1;
-@@ -995,8 +1287,8 @@ static void build_wifi_page(lv_obj_t *tile)
+@@ -995,8 +1354,8 @@ static void build_wifi_page(lv_obj_t *tile)
          snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X", m[0], m[1], m[2], m[3], m[4], m[5]);
          lv_label_set_text(mac, buf);
      }
@@ -4232,7 +4450,7 @@ index 20c46d3..2411377 100644
  }
  
  static void tick_wifi(void)
-@@ -1120,7 +1412,7 @@ static void on_link_reset(lv_event_t *e)
+@@ -1120,7 +1479,7 @@ static void on_link_reset(lv_event_t *e)
  static void build_hatch_page(lv_obj_t *tile)
  {
      lv_obj_t *list;
@@ -4241,7 +4459,7 @@ index 20c46d3..2411377 100644
      s_link_reset_armed_us = 0;
      s_link_status = note(list, "");
      button(list, "Reset pairing", COLOR_DANGER, on_link_reset, &s_link_reset_lbl);
-@@ -1133,7 +1425,7 @@ static void build_hatch_page(lv_obj_t *tile)
+@@ -1133,7 +1492,7 @@ static void build_hatch_page(lv_obj_t *tile)
      note(list, "Pair with the Muse app to use your account; a device token here overrides it, and a long one is "
                 "easier to send over Bluetooth. The VM ID picks one of your VMs. The SDK token is from "
                 "gadgets.muse.ai; one set here replaces the firmware's. "
@@ -4250,7 +4468,7 @@ index 20c46d3..2411377 100644
  }
  
  static void tick_hatch(void)
-@@ -1200,7 +1492,7 @@ static void on_ble_forget(lv_event_t *e)
+@@ -1200,7 +1559,7 @@ static void on_ble_forget(lv_event_t *e)
  static void build_ble_page(lv_obj_t *tile)
  {
      lv_obj_t *list;
@@ -4259,7 +4477,7 @@ index 20c46d3..2411377 100644
      s_ble_sw = switch_row(list, "Phone setup", muse_settings_ble_on(), on_ble_sw);
      s_ble_status = note(list, "");
      button(list, "Forget paired phones", COLOR_DANGER, on_ble_forget, NULL);
-@@ -1293,12 +1585,12 @@ static void build_sound_page(lv_obj_t *tile)
+@@ -1293,12 +1652,12 @@ static void build_sound_page(lv_obj_t *tile)
      lv_obj_t *list;
      if (screen_only()) {
          /* No speaker or mic: the page is just the screen's brightness. */
@@ -4274,7 +4492,7 @@ index 20c46d3..2411377 100644
  #if CONFIG_MUSE_BOARD_M5STACK_STOPWATCH && CONFIG_MUSE_REALTIME_VOICE
      s_notes_sw = switch_row(list, "Voice notes", muse_settings_voice_notes(), on_notes_sw);
      note(list, "Off: hold yellow to talk live, release to listen; blue ends the call. "
-@@ -1315,8 +1607,8 @@ static void build_sound_page(lv_obj_t *tile)
+@@ -1315,8 +1674,8 @@ static void build_sound_page(lv_obj_t *tile)
      lv_obj_set_size(meter, lv_pct(100), LV_SIZE_CONTENT);
      lv_obj_set_style_pad_hor(meter, 8, 0);
      lv_obj_remove_flag(meter, LV_OBJ_FLAG_SCROLLABLE);
@@ -4285,7 +4503,7 @@ index 20c46d3..2411377 100644
      lv_obj_align(s_mic_val, narrow_panel() ? LV_ALIGN_TOP_LEFT : LV_ALIGN_TOP_RIGHT,
                   0, narrow_panel() ? 22 : 0);
      s_mic_bar = lv_bar_create(meter);
-@@ -1331,10 +1623,12 @@ static void build_sound_page(lv_obj_t *tile)
+@@ -1331,10 +1690,12 @@ static void build_sound_page(lv_obj_t *tile)
          note(list, "Talk at arm's length: the bar should reach green (-30 to -15 dBFS) without going orange.");
      }
  
@@ -4298,7 +4516,7 @@ index 20c46d3..2411377 100644
      if (s_vol_val) set_val(s_vol_val, "%d%%", muse_settings_volume());
      set_val(s_gain_val, "%d dB", muse_settings_mic_gain() / 3 * 3);
  }
-@@ -1378,10 +1672,109 @@ static void on_sleep_now(lv_event_t *e)
+@@ -1378,10 +1739,109 @@ static void on_sleep_now(lv_event_t *e)
      muse_state_set_asleep(true);
  }
  
@@ -4409,7 +4627,7 @@ index 20c46d3..2411377 100644
      s_sleep_shown = -1;
      note(list, "Turn the screen off after Muse has been idle for:");
      for (int i = 0; i < SLEEP_COUNT; i++) {
-@@ -1390,7 +1783,10 @@ static void build_sleep_page(lv_obj_t *tile)
+@@ -1390,7 +1850,10 @@ static void build_sleep_page(lv_obj_t *tile)
          lv_obj_set_style_text_color(s_sleep_checks[i], lv_color_hex(COLOR_ACCENT), 0);
      }
      button(list, LV_SYMBOL_EYE_CLOSE "  Sleep now", COLOR_ACCENT, on_sleep_now, NULL);
@@ -4421,7 +4639,7 @@ index 20c46d3..2411377 100644
  }
  
  static const char *sleep_name(int secs)
-@@ -1425,13 +1821,28 @@ static void on_battery_reset(lv_event_t *e)
+@@ -1425,13 +1888,28 @@ static void on_battery_reset(lv_event_t *e)
      s_batt_shown_us = 0;   /* show it now */
  }
  
@@ -4451,7 +4669,7 @@ index 20c46d3..2411377 100644
      s_batt_drain = info_row(list, "Used");
      s_batt_full = info_row(list, "A full charge");
      s_batt_off = info_row(list, "Screen off");
-@@ -1488,6 +1899,12 @@ static void tick_battery(void)
+@@ -1488,6 +1966,12 @@ static void tick_battery(void)
          snprintf(buf, sizeof(buf), "%s%d%%", p.charging ? LV_SYMBOL_CHARGE " " : "", p.battery_pct);
      }
      set_text(s_batt_level, buf);
@@ -4464,7 +4682,7 @@ index 20c46d3..2411377 100644
  
      int used = b.pct_start - b.pct_now, rate10, full_h;
      if (!b.started) {
-@@ -1534,16 +1951,23 @@ static void on_power_off(lv_event_t *e)
+@@ -1534,16 +2018,23 @@ static void on_power_off(lv_event_t *e)
  static void build_power_page(lv_obj_t *tile)
  {
      lv_obj_t *list;
@@ -4490,7 +4708,7 @@ index 20c46d3..2411377 100644
      } else if (sleep) {
          snprintf(text, sizeof(text), "Press the %s button to turn it back on. To just turn the screen off, press the %s button.",
                   power, sleep);
-@@ -1556,6 +1980,460 @@ static void build_power_page(lv_obj_t *tile)
+@@ -1556,6 +2047,460 @@ static void build_power_page(lv_obj_t *tile)
  
  /* ---------- Home ---------- */
  
@@ -4951,7 +5169,7 @@ index 20c46d3..2411377 100644
  static const page_t WIFI = { &s_wifi, build_wifi_page };
  static const page_t HATCH = { &s_hatch, build_hatch_page };
  static const page_t BLE = { &s_ble, build_ble_page };
-@@ -1573,10 +2451,38 @@ static void on_camera(lv_event_t *e)
+@@ -1573,10 +2518,38 @@ static void on_camera(lv_event_t *e)
  }
  #endif
  
@@ -4991,7 +5209,7 @@ index 20c46d3..2411377 100644
      row(list, LV_SYMBOL_WIFI, "Wi-Fi", &s_home_wifi, on_nav, (void *)&WIFI);
      row(list, LV_SYMBOL_HOME, "Muse", &s_home_hatch, on_nav, (void *)&HATCH);
      row(list, LV_SYMBOL_BLUETOOTH, "Bluetooth", &s_home_ble, on_nav, (void *)&BLE);
-@@ -1585,7 +2491,20 @@ static void build_home(lv_obj_t *tile)
+@@ -1585,7 +2558,20 @@ static void build_home(lv_obj_t *tile)
      } else {
          row(list, LV_SYMBOL_VOLUME_MAX, "Sound", &s_home_sound, on_nav, (void *)&SOUND);
      }
@@ -5012,7 +5230,7 @@ index 20c46d3..2411377 100644
      row(list, LV_SYMBOL_BATTERY_FULL, "Battery", &s_home_battery, on_nav, (void *)&BATTERY);
  #if CONFIG_MUSE_VIDEO
      if (muse_video_supported()) {
-@@ -1600,6 +2519,9 @@ static void build_home(lv_obj_t *tile)
+@@ -1600,6 +2586,9 @@ static void build_home(lv_obj_t *tile)
  
  static void tick_home(void)
  {
@@ -5022,7 +5240,7 @@ index 20c46d3..2411377 100644
      muse_wifi_status_t w;
      muse_wifi_status(&w);
      static const char *const WIFI_VALUES[] = { "Off", "Not set", "Joining", "", "Failed", "Not nearby" };
-@@ -1638,7 +2560,9 @@ static void tick_home(void)
+@@ -1638,7 +2627,9 @@ static void tick_home(void)
      }
  #endif
  
@@ -5033,7 +5251,7 @@ index 20c46d3..2411377 100644
               w.state == MUSE_WIFI_CONNECTED ? w.ip : "offline");
      set_text(s_about, buf);
  }
-@@ -1656,12 +2580,22 @@ void muse_settings_ui_build(lv_obj_t *tile)
+@@ -1656,12 +2647,22 @@ void muse_settings_ui_build(lv_obj_t *tile)
      show(s_home);
  }
  
@@ -5057,7 +5275,7 @@ index 20c46d3..2411377 100644
      for (int i = 0; i < (int)(sizeof(NAMES) / sizeof(NAMES[0])); i++) {
          if (!strcmp(name, NAMES[i])) {
              s_bench_open = i;
-@@ -1673,7 +2607,7 @@ bool muse_settings_ui_bench_open(const char *name)
+@@ -1673,7 +2674,7 @@ bool muse_settings_ui_bench_open(const char *name)
  
  static void bench_open_pending(void)
  {
@@ -5066,7 +5284,7 @@ index 20c46d3..2411377 100644
      int i = s_bench_open;
      if (i < 0) {
          return;
-@@ -1712,6 +2646,8 @@ void muse_settings_ui_tick(bool visible)
+@@ -1712,6 +2713,8 @@ void muse_settings_ui_tick(bool visible)
          tick_home();
      } else if (s_current == s_wifi) {
          tick_wifi();
@@ -5108,16 +5326,17 @@ index 79930f4..6e3959e 100644
  
  void muse_state_init(void);
 diff --git a/esp32/components/muse/muse_ui.c b/esp32/components/muse/muse_ui.c
-index 2d617ea..334c78d 100644
+index 2d617ea..4d5a50d 100644
 --- a/esp32/components/muse/muse_ui.c
 +++ b/esp32/components/muse/muse_ui.c
-@@ -14,7 +14,31 @@
+@@ -14,7 +14,32 @@
   * limitations under the License.
   */
  
 +#include "muse_theme.h"
 +#include "muse_pixel_buddy.h"
 +#include "muse_drawer.h"
++#include "muse_apps.h"
 +#include "muse_face_edit.h"
 +#include "muse_quick.h"
 +#include "muse_pet.h"
@@ -5143,7 +5362,7 @@ index 2d617ea..334c78d 100644
  
  #include <math.h>
  #include <stdio.h>
-@@ -30,6 +54,11 @@
+@@ -30,6 +55,11 @@
  #include "mbedtls/base64.h"
  #include "src/draw/lv_image_decoder_private.h"   /* custom decoder */
  #include "src/misc/lv_area_private.h"            /* lv_area_intersect, for the ring */
@@ -5155,7 +5374,7 @@ index 2d617ea..334c78d 100644
  
  #include "muse_ble.h"
  #include "muse_board.h"
-@@ -59,6 +88,13 @@
+@@ -59,6 +89,13 @@
  
  static const char *TAG = "muse_ui";
  
@@ -5169,7 +5388,7 @@ index 2d617ea..334c78d 100644
  #define METER_SEGS 14
  #define METER_SEG_PX 9
  #define METER_GAP_PX 4
-@@ -73,16 +109,11 @@ static const char *TAG = "muse_ui";
+@@ -73,16 +110,11 @@ static const char *TAG = "muse_ui";
  #define MINI_CELL_PX 2          /* Muse's grid cells over a reply that's read */
  #define ANSWER_MS 300           /* Muse making room for a reply, and back */
  #define SPEAKER_PX 64
@@ -5188,7 +5407,7 @@ index 2d617ea..334c78d 100644
  #define SETTINGS_TICK_S 0.25f
  
  /* Text on 128 px screens, as in the button menu (muse_menu.c). */
-@@ -104,6 +135,7 @@ static bool s_long;         /* tall enough for a page of the reply under Muse */
+@@ -104,6 +136,7 @@ static bool s_long;         /* tall enough for a page of the reply under Muse */
  static int s_canvas_px;     /* Muse's size on screen */
  static int s_dy;            /* full layout: offset from a 466 px tall screen */
  static lv_indev_t *s_indev;
@@ -5196,7 +5415,7 @@ index 2d617ea..334c78d 100644
  static lv_obj_t *s_tv;
  static bool s_swipe_enabled = true;
  static bool s_touch_talk_down;
-@@ -111,6 +143,8 @@ static bool s_touch_talk_down;
+@@ -111,6 +144,8 @@ static bool s_touch_talk_down;
   * read from any task (single word, benign if briefly stale). */
  static volatile bool s_face_active = true;
  static lv_obj_t *s_face;
@@ -5205,7 +5424,7 @@ index 2d617ea..334c78d 100644
  
  static void update_tileview_swipe(void)
  {
-@@ -125,6 +159,9 @@ static void tile_changed_cb(lv_event_t *e)
+@@ -125,6 +160,9 @@ static void tile_changed_cb(lv_event_t *e)
  {
      lv_obj_t *tv = lv_event_get_target(e);
      s_face_active = (lv_tileview_get_tile_active(tv) == s_face);
@@ -5215,7 +5434,7 @@ index 2d617ea..334c78d 100644
  }
  
  /* From any task: the face tile is the currently visible tile. */
-@@ -191,6 +228,19 @@ static bool s_image_dirty;
+@@ -191,6 +229,19 @@ static bool s_image_dirty;
  static bool s_ready;
  
  static float s_level;
@@ -5235,7 +5454,7 @@ index 2d617ea..334c78d 100644
  static int s_shown_state = -1;
  static const char *s_shown_name;
  static const char *s_idle_name = "READY";   /* idle's label: set by the Wi-Fi state */
-@@ -203,8 +253,14 @@ static uint32_t s_caption_version;
+@@ -203,8 +254,14 @@ static uint32_t s_caption_version;
  static float s_next_power_update;
  static float s_next_settings_tick;
  static bool s_dark;
@@ -5250,7 +5469,7 @@ index 2d617ea..334c78d 100644
  static int s_shown_page = -1;
  static int s_shown_speaker = -1;
  static muse_mode_t s_last_mode = MUSE_MODE_COUNT;
-@@ -228,6 +284,8 @@ static answer_layout_t s_answers[2];
+@@ -228,6 +285,8 @@ static answer_layout_t s_answers[2];
  static int s_answer = -1;       /* the layout showing, or -1 */
  static int s_page_for = -1;     /* the layout the reply's page is sized for */
  static int s_big_y;             /* Muse's centre at full size */
@@ -5259,7 +5478,7 @@ index 2d617ea..334c78d 100644
  static int s_muse_y;            /* and now */
  static bool s_muse_up;          /* long layout: up out of the reply's way */
  static int s_from_px, s_from_y, s_to_px, s_to_y;
-@@ -259,11 +317,29 @@ static const char *const MODE_NAMES[MUSE_MODE_COUNT] = {
+@@ -259,11 +318,29 @@ static const char *const MODE_NAMES[MUSE_MODE_COUNT] = {
  #define DIRTY_MERGE_PX 2048     /* pixels that cost about one walk of the widget tree */
  
  static lv_image_dsc_t s_muse_src;
@@ -5289,7 +5508,7 @@ index 2d617ea..334c78d 100644
  
  static lv_result_t muse_dec_info(lv_image_decoder_t *dec, lv_image_decoder_dsc_t *dsc, lv_image_header_t *header)
  {
-@@ -303,7 +379,31 @@ static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_d
+@@ -303,7 +380,31 @@ static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_d
      if (!buf) {
          return LV_RESULT_INVALID;
      }
@@ -5322,7 +5541,7 @@ index 2d617ea..334c78d 100644
      area->x1 = full->x1;
      area->x2 = full->x2;
      area->y1 = y1;
-@@ -326,14 +426,17 @@ static void muse_image_init(void)
+@@ -326,14 +427,17 @@ static void muse_image_init(void)
  {
      s_muse_src.header.magic = LV_IMAGE_HEADER_MAGIC;
      s_muse_src.header.cf = LV_COLOR_FORMAT_RGB565;
@@ -5344,7 +5563,7 @@ index 2d617ea..334c78d 100644
          assert(s_strips[i]);
      }
      lv_image_decoder_t *dec = lv_image_decoder_create();
-@@ -371,13 +474,44 @@ static int32_t rect_cells(const lv_area_t *r)
+@@ -371,13 +475,44 @@ static int32_t rect_cells(const lv_area_t *r)
      return lv_area_get_width(r) * lv_area_get_height(r);
  }
  
@@ -5390,7 +5609,7 @@ index 2d617ea..334c78d 100644
      lv_area_t r[MUSE_PX_H];   /* in cells */
      int n = 0;
      for (int cy = 0; cy < MUSE_PX_H; cy++) {
-@@ -423,6 +557,7 @@ static void invalidate_muse(void)
+@@ -423,6 +558,7 @@ static void invalidate_muse(void)
  
      lv_area_t at;
      lv_obj_get_coords(s_canvas, &at);
@@ -5398,7 +5617,7 @@ index 2d617ea..334c78d 100644
      for (int i = 0; i < n; i++) {
          lv_area_t a = {
              at.x1 + cell_px(r[i].x1, size),
-@@ -439,6 +574,20 @@ static lv_obj_t *make_label(lv_obj_t *parent, const lv_font_t *font, uint32_t co
+@@ -439,6 +575,20 @@ static lv_obj_t *make_label(lv_obj_t *parent, const lv_font_t *font, uint32_t co
  /* A microphone from primitives: LVGL's symbol font has none. */
  static lv_obj_t *make_mic(lv_obj_t *parent, int size)
  {
@@ -5419,7 +5638,7 @@ index 2d617ea..334c78d 100644
      lv_obj_t *box = lv_obj_create(parent);
      lv_obj_remove_style_all(box);
      lv_obj_set_size(box, size, size);
-@@ -481,6 +630,10 @@ static void color_mic(lv_obj_t *icon, uint32_t color)
+@@ -481,6 +631,10 @@ static void color_mic(lv_obj_t *icon, uint32_t color)
      if (!icon) return;
      for (uint32_t i = 0; i < lv_obj_get_child_count(icon); i++) {
          lv_obj_t *part = lv_obj_get_child(icon, i);
@@ -5430,7 +5649,7 @@ index 2d617ea..334c78d 100644
          lv_obj_set_style_bg_color(part, lv_color_hex(color), 0);
          lv_obj_set_style_arc_color(part, lv_color_hex(color), LV_PART_MAIN);
      }
-@@ -491,9 +644,46 @@ static void set_mic_color(uint32_t color)
+@@ -491,9 +645,46 @@ static void set_mic_color(uint32_t color)
      color_mic(s_mic_icon, color);   /* legacy face icon only */
  }
  
@@ -5478,7 +5697,7 @@ index 2d617ea..334c78d 100644
      case LV_EVENT_PRESSED:
          s_touch_talk_down = true;
          update_tileview_swipe();
-@@ -510,6 +700,31 @@ static void on_touch_mic(lv_event_t *e)
+@@ -510,6 +701,91 @@ static void on_touch_mic(lv_event_t *e)
      }
  }
  
@@ -5496,6 +5715,66 @@ index 2d617ea..334c78d 100644
 +#endif
 +
 +#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175
++/* An app Muse asked to open (apps.open, from Link's task): the name waits
++ * here for the next frame. An app already open closes first, a frame
++ * before the new one opens. */
++static portMUX_TYPE s_app_req_lock = portMUX_INITIALIZER_UNLOCKED;
++static char s_app_req[24];
++
++void muse_ui_open_app_request(const char *name)
++{
++    portENTER_CRITICAL(&s_app_req_lock);
++    strlcpy(s_app_req, name, sizeof(s_app_req));
++    portEXIT_CRITICAL(&s_app_req_lock);
++    muse_state_poke();   /* awake, so the frames run */
++}
++
++const char *muse_ui_find_app(const char *want, char *names, size_t names_size)
++{
++    static const char *const ALIAS[][2] = { { "video", "Media" }, { "videos", "Media" }, { "photos", "Media" },
++                                            { "gallery", "Media" }, { "songs", "Music" }, { "map", "Maps" } };
++    for (size_t i = 0; i < sizeof(ALIAS) / sizeof(ALIAS[0]); i++) {
++        if (!strcasecmp(want, ALIAS[i][0])) want = ALIAS[i][1];
++    }
++    int n = 0;
++    const muse_app_t *apps = muse_apps(&n);
++    for (int i = 0; i < n; i++) {
++        if (!strcasecmp(apps[i].name, want)) return apps[i].name;
++    }
++    if (names && names_size) {
++        names[0] = '\0';
++        for (int i = 0; i < n; i++) {
++            strlcat(names, i ? ", " : "", names_size);
++            strlcat(names, apps[i].name, names_size);
++        }
++    }
++    return NULL;
++}
++
++static void app_req_poll(void)
++{
++    char name[sizeof(s_app_req)];
++    portENTER_CRITICAL(&s_app_req_lock);
++    strlcpy(name, s_app_req, sizeof(name));
++    portEXIT_CRITICAL(&s_app_req_lock);
++    if (!name[0]) return;
++    if (muse_state_asleep()) muse_state_set_asleep(false);
++    const char *open = muse_drawer_open_name();
++    if (open && !strcasecmp(open, name)) {
++        s_app_req[0] = '\0';   /* already showing */
++        return;
++    }
++    if (open) {
++        muse_drawer_close_app();   /* the new one next frame */
++        return;
++    }
++    portENTER_CRITICAL(&s_app_req_lock);
++    s_app_req[0] = '\0';
++    portEXIT_CRITICAL(&s_app_req_lock);
++    if (s_tv && s_apps && lv_tileview_get_tile_active(s_tv) != s_apps) lv_tileview_set_tile(s_tv, s_apps, LV_ANIM_OFF);
++    muse_drawer_open_named(name);
++}
++
 +/* For directions Muse asked for: awake, on the apps page, Maps open. */
 +static bool open_maps(void)
 +{
@@ -5510,7 +5789,7 @@ index 2d617ea..334c78d 100644
  /* Icons beside the physical buttons, in place of an instruction caption. */
  static void build_button_icons(lv_obj_t *face)
  {
-@@ -526,23 +741,97 @@ static void build_button_icons(lv_obj_t *face)
+@@ -526,23 +802,97 @@ static void build_button_icons(lv_obj_t *face)
          }
          lv_obj_add_event_cb(s_mic_icon, on_touch_mic, LV_EVENT_ALL, NULL);
      }
@@ -5608,7 +5887,7 @@ index 2d617ea..334c78d 100644
  static const lv_font_t *font_pick(const lv_font_t *full, const lv_font_t *compact)
  {
      return s_small ? compact : full;
-@@ -566,7 +855,7 @@ static const lv_font_t *caption_font(void)
+@@ -566,7 +916,7 @@ static const lv_font_t *caption_font(void)
  #if CONFIG_MUSE_CJK_FONT
      static lv_font_t font;
      if (!font.get_glyph_dsc) {
@@ -5617,7 +5896,7 @@ index 2d617ea..334c78d 100644
          font.fallback = &CJK_FONT;
  #if CONFIG_MUSE_LATIN_FONT
          static lv_font_t cjk;   /* and a copy of that for accented letters among CJK */
-@@ -577,7 +866,7 @@ static const lv_font_t *caption_font(void)
+@@ -577,7 +927,7 @@ static const lv_font_t *caption_font(void)
      }
      return &font;
  #else
@@ -5626,7 +5905,7 @@ index 2d617ea..334c78d 100644
  #endif
  }
  
-@@ -585,7 +874,7 @@ static const lv_font_t *caption_font(void)
+@@ -585,7 +935,7 @@ static const lv_font_t *caption_font(void)
   * there, 2 px apart with 2 px above and below. */
  static int caption_band_h(void)
  {
@@ -5635,7 +5914,7 @@ index 2d617ea..334c78d 100644
  }
  
  /* Where the small screen's band sits: full width along the bottom, above the
-@@ -648,7 +937,7 @@ static void set_caption_font(const char *caption)
+@@ -648,7 +998,7 @@ static void set_caption_font(const char *caption)
          return;
      }
  #endif
@@ -5644,7 +5923,7 @@ index 2d617ea..334c78d 100644
  #if CONFIG_MUSE_LATIN_FONT
      if (muse_text_has_latin(caption)) {
          font = &muse_font_latin_16;
-@@ -660,7 +949,7 @@ static void set_caption_font(const char *caption)
+@@ -660,7 +1010,7 @@ static void set_caption_font(const char *caption)
      lv_obj_set_height(s_caption_lbl, caption_band_h());
      /* Replies are paged to fit; the firmware's own captions are whole, so an
       * accented one longer than the line rolls by rather than ending in dots. */
@@ -5653,7 +5932,7 @@ index 2d617ea..334c78d 100644
                                                                      : LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
  }
  #endif
-@@ -677,6 +966,13 @@ static lv_obj_t *make_label(lv_obj_t *parent, const lv_font_t *font, uint32_t co
+@@ -677,6 +1027,13 @@ static lv_obj_t *make_label(lv_obj_t *parent, const lv_font_t *font, uint32_t co
  
  static void show_speaker(bool on)
  {
@@ -5667,7 +5946,7 @@ index 2d617ea..334c78d 100644
      /* Off is the one that stands out, like a lit flashlight button. */
      lv_obj_set_style_bg_color(s_speaker, lv_color_hex(on ? COLOR_METER_OFF : COLOR_LIT), 0);
      lv_obj_set_style_text_color(s_speaker_icon, lv_color_hex(on ? COLOR_DIM : 0x000000), 0);
-@@ -746,7 +1042,15 @@ static void build_speaker(lv_obj_t *face, int x, int y)
+@@ -746,7 +1103,15 @@ static void build_speaker(lv_obj_t *face, int x, int y)
      for (size_t i = 0; i < sizeof(EVENTS) / sizeof(EVENTS[0]); i++) {
          lv_obj_add_event_cb(s_speaker, on_speaker_event, EVENTS[i], NULL);
      }
@@ -5683,7 +5962,7 @@ index 2d617ea..334c78d 100644
      lv_obj_center(s_speaker_icon);
      lv_obj_align(s_speaker, LV_ALIGN_CENTER, x, y);
      show_speaker(muse_settings_speaker_on());
-@@ -754,12 +1058,12 @@ static void build_speaker(lv_obj_t *face, int x, int y)
+@@ -754,12 +1119,12 @@ static void build_speaker(lv_obj_t *face, int x, int y)
  
  static void set_canvas_px(int px)
  {
@@ -5700,7 +5979,7 @@ index 2d617ea..334c78d 100644
      muse_pixel_set_size(px);
      lv_image_set_src(s_canvas, &s_muse_src);   /* picks up the new size */
  }
-@@ -775,7 +1079,7 @@ static void move_muse_t(void *obj, int32_t t)
+@@ -775,7 +1140,7 @@ static void move_muse_t(void *obj, int32_t t)
  /* Eases Muse to `px` centred at `y`, from wherever it is now. */
  static void move_muse(int px, int y)
  {
@@ -5709,7 +5988,7 @@ index 2d617ea..334c78d 100644
      s_from_y = s_muse_y;
      s_to_px = px;
      s_to_y = y;
-@@ -938,7 +1242,7 @@ static void build_answer(lv_obj_t *face, int ring_in)
+@@ -938,7 +1303,7 @@ static void build_answer(lv_obj_t *face, int ring_in)
      lv_obj_remove_flag(s_reply_lbl, LV_OBJ_FLAG_SCROLLABLE);
      lv_obj_add_flag(s_reply_lbl, LV_OBJ_FLAG_HIDDEN);
  #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
@@ -5718,7 +5997,7 @@ index 2d617ea..334c78d 100644
      lv_obj_align(s_review_position, LV_ALIGN_BOTTOM_MID, 0, -30);
      lv_obj_add_flag(s_review_position, LV_OBJ_FLAG_HIDDEN);
  #endif
-@@ -1082,7 +1386,7 @@ static void apply_text_size(void)
+@@ -1082,7 +1447,7 @@ static void apply_text_size(void)
          lines = 1;   /* the columns below divide by it */
      }
      int cols;
@@ -5727,7 +6006,7 @@ index 2d617ea..334c78d 100644
          cols = (s_w - 6) / 8;
          /* A third of the caption spare for characters wider than a byte. */
          while (lines > 1 && (cols + 1) * lines > MUSE_CAPTION_MAX * 2 / 3) {
-@@ -1138,16 +1442,49 @@ static void build_screen(void)
+@@ -1138,16 +1503,49 @@ static void build_screen(void)
          lv_obj_set_style_bg_color(s_tv, lv_color_black(), 0);
          lv_obj_set_style_bg_opa(s_tv, LV_OPA_COVER, 0);
          lv_obj_set_scrollbar_mode(s_tv, LV_SCROLLBAR_MODE_OFF);
@@ -5778,7 +6057,7 @@ index 2d617ea..334c78d 100644
          face = s_face;
      }
  
-@@ -1184,7 +1521,7 @@ static void build_screen(void)
+@@ -1184,7 +1582,7 @@ static void build_screen(void)
       * whose blank bottom rows can tuck in behind the meter.
       */
      int ring_in = (s_w < s_h ? s_w : s_h) / 2 - 10;   /* the ring's inner edge */
@@ -5787,7 +6066,7 @@ index 2d617ea..334c78d 100644
      int cap_bottom = 179;                              /* a 466 px circle's; fine for rectangles */
      if (muse_board->round) {
          cap_bottom = (int)sqrtf((float)(ring_in * ring_in - CAPTION_W * CAPTION_W / 4)) - 3;
-@@ -1205,7 +1542,12 @@ static void build_screen(void)
+@@ -1205,7 +1603,12 @@ static void build_screen(void)
      lv_obj_align(s_canvas, LV_ALIGN_CENTER, 0, s_big_y);
      s_muse_y = s_big_y;
      lv_obj_add_flag(s_canvas, LV_OBJ_FLAG_CLICKABLE);
@@ -5801,7 +6080,7 @@ index 2d617ea..334c78d 100644
      if (s_ring) {
          /* The canvas's black corners reach the bezel; keep the ring on top. */
          lv_obj_move_foreground(s_ring);
-@@ -1213,7 +1555,7 @@ static void build_screen(void)
+@@ -1213,7 +1616,7 @@ static void build_screen(void)
      build_button_icons(face);
  
      /* Status line: connectivity icons + power. */
@@ -5810,7 +6089,7 @@ index 2d617ea..334c78d 100644
      lv_obj_remove_style_all(status);
      lv_obj_remove_flag(status, LV_OBJ_FLAG_SCROLLABLE);
      lv_obj_set_size(status, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-@@ -1223,11 +1565,46 @@ static void build_screen(void)
+@@ -1223,11 +1626,46 @@ static void build_screen(void)
      lv_obj_align(status, LV_ALIGN_TOP_MID, 0, muse_board->rim_controls ? 40 : s_small ? 1 : 20 + s_dy);
      s_wifi_icon = make_label(status, &lv_font_montserrat_14, COLOR_DIM);
      s_ble_icon = make_label(status, &lv_font_montserrat_14, COLOR_DIM);
@@ -5859,7 +6138,7 @@ index 2d617ea..334c78d 100644
      lv_obj_set_style_text_letter_space(s_state_lbl, s_small ? 1 : 2, 0);
      lv_obj_align(s_state_lbl, LV_ALIGN_TOP_MID, 0, muse_board->rim_controls ? 64 : s_small ? 22 : 40 + s_dy);
      lv_obj_set_flag(s_state_lbl, LV_OBJ_FLAG_HIDDEN, s_small && !s_tall && s_h < 200);
-@@ -1236,15 +1613,15 @@ static void build_screen(void)
+@@ -1236,15 +1674,15 @@ static void build_screen(void)
       * more than one on the bench, the screen says which one to pick in the
       * Muse app. update_chrome() fills it in, shortens it to the hex tail on a
       * screen too narrow for the whole thing, and empties it once paired. */
@@ -5879,7 +6158,7 @@ index 2d617ea..334c78d 100644
          lv_label_set_long_mode(s_state_lbl, LV_LABEL_LONG_MODE_DOTS);
          lv_label_set_long_mode(s_name_lbl, LV_LABEL_LONG_MODE_DOTS);
      }
-@@ -1252,7 +1629,7 @@ static void build_screen(void)
+@@ -1252,7 +1690,7 @@ static void build_screen(void)
       * these rows, so there's nowhere to put this without covering the face. */
      lv_obj_set_flag(s_name_lbl, LV_OBJ_FLAG_HIDDEN, s_small && !s_tall && s_h < 200);
  
@@ -5888,7 +6167,7 @@ index 2d617ea..334c78d 100644
      if (s_small) {
          /* Two lines over the bottom of the face, on a dark band so they stay
           * legible. A tall screen has room to keep them above the mic icon. */
-@@ -1366,8 +1743,10 @@ static void on_cover_event(lv_event_t *e)
+@@ -1366,8 +1804,10 @@ static void on_cover_event(lv_event_t *e)
           * doesn't land on whatever is underneath. */
          muse_state_set_asleep(false);
          lv_obj_set_style_bg_opa(s_cover, LV_OPA_TRANSP, 0);
@@ -5901,7 +6180,7 @@ index 2d617ea..334c78d 100644
      }
  }
  
-@@ -1438,6 +1817,7 @@ static void on_any_press(lv_event_t *e)
+@@ -1438,6 +1878,7 @@ static void on_any_press(lv_event_t *e)
          muse_input_touch_talk(false);
      }
      muse_state_poke();
@@ -5909,7 +6188,7 @@ index 2d617ea..334c78d 100644
  }
  
  static lv_obj_t *make_control_icon(lv_obj_t *scr, const muse_button_hint_t *pos,
-@@ -1504,7 +1884,7 @@ static void build_overlays(void)
+@@ -1504,7 +1945,7 @@ static void build_overlays(void)
      s_camera_hint = lv_btn_create(scr);
      lv_obj_set_size(s_camera_hint, 244, 46);
      lv_obj_align(s_camera_hint, LV_ALIGN_BOTTOM_MID, 0, -20);
@@ -5918,7 +6197,7 @@ index 2d617ea..334c78d 100644
      lv_obj_set_style_bg_opa(s_camera_hint, LV_OPA_90, 0);
      lv_obj_set_style_border_color(s_camera_hint, lv_color_hex(COLOR_ACCENT), 0);
      lv_obj_set_style_border_width(s_camera_hint, 2, 0);
-@@ -1553,7 +1933,7 @@ static void build_overlays(void)
+@@ -1553,7 +1994,7 @@ static void build_overlays(void)
      lv_obj_set_style_pad_row(s_pair, s_small ? 4 : 10, 0);
      lv_obj_set_style_radius(s_pair, s_small ? 10 : 24, 0);
      lv_obj_set_style_bg_opa(s_pair, LV_OPA_COVER, 0);
@@ -5927,7 +6206,7 @@ index 2d617ea..334c78d 100644
      lv_obj_set_style_border_color(s_pair, lv_color_hex(COLOR_ACCENT), 0);
      lv_obj_set_style_border_width(s_pair, 2, 0);
      lv_obj_remove_flag(s_pair, LV_OBJ_FLAG_SCROLLABLE);
-@@ -1582,7 +1962,153 @@ static void build_overlays(void)
+@@ -1582,8 +2023,154 @@ static void build_overlays(void)
      if (s_indev) {
          lv_indev_add_event_cb(s_indev, on_any_press, LV_EVENT_PRESSED, NULL);
      }
@@ -5935,8 +6214,8 @@ index 2d617ea..334c78d 100644
 +        build_edge();
 +        lv_obj_move_foreground(s_cover);   /* asleep, the cover takes every touch */
 +    }
-+}
-+
+ }
+ 
 +/* ---- Swipe up from the bottom edge to close an app ----
 + *
 + * As an iPhone's home bar, but only there when it's useful and only from the
@@ -6076,12 +6355,13 @@ index 2d617ea..334c78d 100644
 +        }
 +    }
 +    return LV_MAX(10, (int)lroundf((float)pct * factor));
- }
++}
 +#endif
- 
++
  static void apply_brightness(int pct)
  {
-@@ -1597,39 +2123,99 @@ bool muse_ui_dark(void)
+     if (pct != s_brightness) {
+@@ -1597,39 +2184,99 @@ bool muse_ui_dark(void)
      return s_dark;
  }
  
@@ -6191,7 +6471,7 @@ index 2d617ea..334c78d 100644
      }
      return s_dark;
  }
-@@ -1663,17 +2249,35 @@ static void update_chrome(float now)
+@@ -1663,17 +2310,35 @@ static void update_chrome(float now)
      if (s_tv) {
          int page = lv_tileview_get_tile_active(s_tv) == s_settings;
          bool subpage = muse_settings_ui_in_subpage();
@@ -6231,7 +6511,7 @@ index 2d617ea..334c78d 100644
      }
  
      /* Joining, the icon blinks: the compact layout has no state label. */
-@@ -1704,7 +2308,7 @@ static void update_chrome(float now)
+@@ -1704,7 +2369,7 @@ static void update_chrome(float now)
       * read layout unhides it on the way out. A narrow screen gets the hex tail
       * on its own, which is the part that differs between two of them, rather
       * than a head that ends in dots before it gets there. */
@@ -6240,7 +6520,7 @@ index 2d617ea..334c78d 100644
      int name_cw = lv_font_get_glyph_width(name_font, 'M', ' ');
      const char *shown = paired ? "" : b.name;
  #if LV_USE_SNAPSHOT
-@@ -1803,6 +2407,8 @@ static void update_power(float now)
+@@ -1803,6 +2468,8 @@ static void update_power(float now)
      char buf[32];
      if (p.battery_pct < 0) {
          strlcpy(buf, p.usb ? (s_small ? "USB" : muse_lang_status("USB POWER")) : "", sizeof(buf));
@@ -6249,7 +6529,7 @@ index 2d617ea..334c78d 100644
      } else if (s_small) {
          snprintf(buf, sizeof(buf), "%s%d%%", p.charging ? "+" : "", p.battery_pct);
      } else if (p.charging) {
-@@ -1811,7 +2417,7 @@ static void update_power(float now)
+@@ -1811,7 +2478,7 @@ static void update_power(float now)
          snprintf(buf, sizeof(buf), muse_lang_status("BATTERY %d%%"), p.battery_pct);
      }
      if (strcmp(buf, lv_label_get_text(s_power_lbl)) != 0) {
@@ -6258,7 +6538,7 @@ index 2d617ea..334c78d 100644
          lv_label_set_text(s_power_lbl, buf);
      }
  }
-@@ -1847,7 +2453,7 @@ static void set_full_reply(bool on)
+@@ -1847,7 +2514,7 @@ static void set_full_reply(bool on)
  #if CONFIG_MUSE_CJK_FONT || CONFIG_MUSE_LATIN_FONT
          set_caption_font(lv_label_get_text(s_caption_lbl));   /* the band's font, padding, height and long mode */
  #else
@@ -6267,7 +6547,7 @@ index 2d617ea..334c78d 100644
          lv_obj_set_style_pad_hor(s_caption_lbl, 0, 0);
  #endif
      }
-@@ -1881,18 +2487,22 @@ static void update_status(muse_mode_t mode, float now)
+@@ -1881,18 +2548,22 @@ static void update_status(muse_mode_t mode, float now)
  
      if (name != s_shown_name) {
          const char *shown = muse_lang_status(name);
@@ -6293,7 +6573,7 @@ index 2d617ea..334c78d 100644
          s_shown_state = (int)mode;
          s_shown_status_accent = accent;
          s_shown_lit = -1;
-@@ -1931,7 +2541,7 @@ static void update_status(muse_mode_t mode, float now)
+@@ -1931,7 +2602,7 @@ static void update_status(muse_mode_t mode, float now)
      }
  
      /* The mic's meter; a reply's page has the room while answering. */
@@ -6302,7 +6582,7 @@ index 2d617ea..334c78d 100644
      set_meter_visible(meter);
      if (meter && !s_small) {
          int lit = (int)lroundf(s_level * METER_SEGS);
-@@ -1972,7 +2582,7 @@ static void update_status(muse_mode_t mode, float now)
+@@ -1972,7 +2643,7 @@ static void update_status(muse_mode_t mode, float now)
              view.stale = true;   /* a page wrapped for the old layout is wrapped again */
  #endif
          }
@@ -6311,7 +6591,7 @@ index 2d617ea..334c78d 100644
              answer = layout;
          }
  #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
-@@ -2037,8 +2647,72 @@ static void update_status(muse_mode_t mode, float now)
+@@ -2037,8 +2708,72 @@ static void update_status(muse_mode_t mode, float now)
  }
  
  static volatile bool s_snapshot;
@@ -6384,7 +6664,7 @@ index 2d617ea..334c78d 100644
  void muse_ui_bench_page(bool settings)
  {
      s_bench_page = settings ? 1 : 0;   /* applied in the LVGL task */
-@@ -2088,13 +2762,378 @@ void muse_ui_request_snapshot(void)
+@@ -2088,13 +2823,378 @@ void muse_ui_request_snapshot(void)
      s_snapshot = true;
  }
  
@@ -6765,7 +7045,7 @@ index 2d617ea..334c78d 100644
      }
  #endif
      update_control_hints(muse_state_mode(NULL));
-@@ -2108,6 +3147,21 @@ static void frame_tick(lv_timer_t *timer)
+@@ -2108,6 +3208,21 @@ static void frame_tick(lv_timer_t *timer)
      muse_mode_t mode = muse_state_mode(&mode_t);
      float now = (float)esp_timer_get_time() / 1e6f;
  
@@ -6787,7 +7067,7 @@ index 2d617ea..334c78d 100644
      if (mode != s_last_mode) {
          if (muse_voice_in_call()) s_level = 0;   /* do not smooth speaker energy into the mic meter */
          if (mode == MUSE_MODE_LISTENING) {
-@@ -2116,9 +3170,25 @@ static void frame_tick(lv_timer_t *timer)
+@@ -2116,9 +3231,27 @@ static void frame_tick(lv_timer_t *timer)
          }
          s_last_mode = mode;
      }
@@ -6803,6 +7083,8 @@ index 2d617ea..334c78d 100644
 +    muse_charge_tick();
 +    muse_pet_tick(mode == MUSE_MODE_IDLE && !s_edit);
 +    muse_nav_poll(open_maps);
++    app_req_poll();
++    muse_quick_poll();
 +    muse_scroll_pause(muse_drawer_in_app() || muse_state_asleep() || muse_face_edit_active() || muse_standby_is_open());
 +    muse_scroll_tick();
 +#endif
@@ -6813,7 +7095,7 @@ index 2d617ea..334c78d 100644
  #if CONFIG_MUSE_VIDEO
      if (muse_video_tick()) {
          muse_menu_close();
-@@ -2126,6 +3196,9 @@ static void frame_tick(lv_timer_t *timer)
+@@ -2126,6 +3259,9 @@ static void frame_tick(lv_timer_t *timer)
      }
  #endif
      update_chrome(now);
@@ -6823,7 +7105,7 @@ index 2d617ea..334c78d 100644
      if (muse_menu_tick(now)) {
          image_hide_locked();
          return;   /* the menu covers the face */
-@@ -2133,11 +3206,19 @@ static void frame_tick(lv_timer_t *timer)
+@@ -2133,11 +3269,19 @@ static void frame_tick(lv_timer_t *timer)
      if (s_image_dsc.data) {
          return;   /* the image covers the face */
      }
@@ -6846,7 +7128,7 @@ index 2d617ea..334c78d 100644
  
      /* Fast attack, slow release keeps the mouth and meter lively but readable. */
      float level = muse_state_level();
-@@ -2156,11 +3237,14 @@ static void frame_tick(lv_timer_t *timer)
+@@ -2156,11 +3300,14 @@ static void frame_tick(lv_timer_t *timer)
      };
      if (!muse_board->epaper || mode != s_last_epaper_pose) {
          muse_pixel_render(&pose);
@@ -6861,7 +7143,7 @@ index 2d617ea..334c78d 100644
  }
  
  esp_err_t muse_ui_start(void)
-@@ -2207,11 +3291,29 @@ esp_err_t muse_ui_start(void)
+@@ -2207,11 +3354,29 @@ esp_err_t muse_ui_start(void)
      build_screen();
      if (s_settings) {
          muse_settings_ui_build(s_settings);
@@ -6891,7 +7173,7 @@ index 2d617ea..334c78d 100644
      s_ready = true;
      muse_board->display_unlock();
  
-@@ -2219,16 +3321,109 @@ esp_err_t muse_ui_start(void)
+@@ -2219,16 +3384,109 @@ esp_err_t muse_ui_start(void)
      return ESP_OK;
  }
  
@@ -7001,7 +7283,7 @@ index 2d617ea..334c78d 100644
  void muse_ui_set_swipe_enabled(bool enabled)
  {
      if (!s_tv) {
-@@ -2240,6 +3435,11 @@ void muse_ui_set_swipe_enabled(bool enabled)
+@@ -2240,6 +3498,11 @@ void muse_ui_set_swipe_enabled(bool enabled)
      s_next_settings_tick = 0;
  }
  
@@ -7014,7 +7296,7 @@ index 2d617ea..334c78d 100644
  {
      s_preview_brightness = pct;
 diff --git a/esp32/components/muse/muse_ui.h b/esp32/components/muse/muse_ui.h
-index a671bbc..4929b9a 100644
+index a671bbc..234c294 100644
 --- a/esp32/components/muse/muse_ui.h
 +++ b/esp32/components/muse/muse_ui.h
 @@ -20,6 +20,7 @@
@@ -7025,10 +7307,15 @@ index a671bbc..4929b9a 100644
  #include "sdkconfig.h"
  
  /*
-@@ -30,14 +31,41 @@ esp_err_t muse_ui_start(void);
+@@ -30,14 +31,46 @@ esp_err_t muse_ui_start(void);
  
  /* From any task: the screen has gone dark for sleep (and not yet woken). */
  bool muse_ui_dark(void);
++/* From any task: open the app with this name (Muse's apps.open) on the next frame. */
++void muse_ui_open_app_request(const char *name);
++/* The app called `want` (any case; "video", "photos" find Media, "songs"
++ * Music), else NULL with the names there are written to `names`. */
++const char *muse_ui_find_app(const char *want, char *names, size_t names_size);
 +/* Always on and asleep: the face is up, dim, with Muse dozing. */
 +bool muse_ui_dim(void);
 +/* Holds the screen at `pct` (the torch), or -1 to let go. */
@@ -7067,7 +7354,7 @@ index a671bbc..4929b9a 100644
  /* Settings sub-pages turn off the tile swipe so they can use horizontal gestures. */
  void muse_ui_set_swipe_enabled(bool enabled);
  /* Temporarily applies a brightness while a slider is dragged. */
-@@ -58,12 +86,18 @@ void muse_ui_image_hide(void);
+@@ -58,12 +91,18 @@ void muse_ui_image_hide(void);
  /* Watcher camera mode: shows an on-screen shutter hint over the live image. */
  void muse_ui_camera_hint(bool visible);
  
@@ -7087,7 +7374,7 @@ index a671bbc..4929b9a 100644
  void muse_ui_bench_demo(bool enabled);
  #endif
 diff --git a/esp32/components/muse/muse_voice.c b/esp32/components/muse/muse_voice.c
-index 3765547..449c045 100644
+index 3765547..a5d60cb 100644
 --- a/esp32/components/muse/muse_voice.c
 +++ b/esp32/components/muse/muse_voice.c
 @@ -85,6 +85,58 @@ static atomic_bool s_ptt_call;
@@ -7167,7 +7454,7 @@ index 3765547..449c045 100644
          }
          /*
           * Capture runs 60-80 ms behind real time and people let go on their
-@@ -415,6 +467,26 @@ static bool record(bool barge_in, size_t *held, char *why, size_t cap)
+@@ -415,21 +467,46 @@ static bool record(bool barge_in, size_t *held, char *why, size_t cap)
  
  static void go_idle(const char *caption);
  
@@ -7194,7 +7481,9 @@ index 3765547..449c045 100644
  /*
   * Plays Hatch's reply as it arrives, with its text as the caption. Returns
   * true if interrupted by a new press. *delivered: the VM has the note.
-@@ -422,14 +494,17 @@ static void go_idle(const char *caption);
+  */
++#define WAIT_QUIET_S 8   /* seconds of waiting before the count shows */
++
  static bool hatch_reply(bool *delivered)
  {
      muse_state_set_mode(MUSE_MODE_THINKING);
@@ -7214,15 +7503,28 @@ index 3765547..449c045 100644
      int64_t t0 = esp_timer_get_time();
      *delivered = false;
      for (;;) {
-@@ -449,6 +524,7 @@ static bool hatch_reply(bool *delivered)
+@@ -443,12 +520,17 @@ static bool hatch_reply(bool *delivered)
                  }
                  break;
+             case MUSE_HATCH_EV_SENT:
++                /* What was heard stays up: one waiting screen, not a new
++                 * line for every step. */
+                 *delivered = true;
+-                if (!speaking && !replied) {
+-                    muse_state_set_caption("NOTE SENT - WAITING FOR MUSE");
+-                }
+                 break;
              case MUSE_HATCH_EV_REPLY:
-+                if (!replied && !speaking) muse_audio_sfx(MUSE_SFX_REPLY);   /* it's answered */
++                if (!replied && !speaking) {
++                    muse_audio_sfx(MUSE_SFX_REPLY);   /* it's answered */
++                    /* Straight to the answer's own layout, so it doesn't
++                     * change again when the speech starts. */
++                    muse_state_set_mode(MUSE_MODE_SPEAKING);
++                }
                  replied = *delivered = true;
                  /* Once speech starts, the caption follows it. The event only
                   * has room for the page's start; the page itself comes below. */
-@@ -462,6 +538,7 @@ static bool hatch_reply(bool *delivered)
+@@ -462,6 +544,7 @@ static bool hatch_reply(bool *delivered)
                  break;
              case MUSE_HATCH_EV_ERROR:
                  ESP_LOGW(TAG, "muse: %s", text);
@@ -7230,15 +7532,16 @@ index 3765547..449c045 100644
                  muse_state_set_level(0);
                  go_idle(text);
                  return false;
-@@ -469,6 +546,50 @@ static bool hatch_reply(bool *delivered)
+@@ -469,6 +552,51 @@ static bool hatch_reply(bool *delivered)
                  break;
              }
          }
 +        int64_t now = esp_timer_get_time();
 +        if (!speaking && !replied) {
-+            /* Waiting: what for, and for how long, each second. */
++            /* Waiting: what was heard stays up; only a long wait counts
++             * the seconds, and says a tap can stop it. */
 +            int secs = (int)((now - t0) / 1000000);
-+            if (secs != shown_secs && secs >= 1) {
++            if (secs != shown_secs && secs >= WAIT_QUIET_S) {
 +                shown_secs = secs;
 +                const char *tap = secs >= 12 ? "\nTAP MUSE TO STOP WAITING" : "";
 +                if (!*delivered) {
@@ -7281,7 +7584,7 @@ index 3765547..449c045 100644
          if (got_event(MUSE_PTT_DOWN)) {
              ESP_LOGI(TAG, "reply interrupted");
              muse_hatch_turn_cancel();
-@@ -485,15 +606,18 @@ static bool hatch_reply(bool *delivered)
+@@ -485,15 +613,18 @@ static bool hatch_reply(bool *delivered)
              muse_state_set_level(muse_audio_level(buf, n));
              muse_audio_write(buf, n);
              played += n;
@@ -7301,7 +7604,7 @@ index 3765547..449c045 100644
              muse_state_set_caption("%s", page);
          }
      }
-@@ -525,6 +649,11 @@ static void too_short(void)
+@@ -525,6 +656,11 @@ static void too_short(void)
  {
      muse_state_set_progress(0);
      muse_state_set_mode(MUSE_MODE_IDLE);
@@ -7313,7 +7616,7 @@ index 3765547..449c045 100644
      muse_state_set_hint("HOLD LONGER TO TALK");
  }
  
-@@ -1014,11 +1143,13 @@ static void run_call(bool ptt, size_t waking_chunks)
+@@ -1014,11 +1150,13 @@ static void run_call(bool ptt, size_t waking_chunks)
      muse_vc_gate_init(&c.gate, false, ptt ? 0 : CALL_TAIL_US);
      bool ended = false;
      atomic_store(&s_ptt_call, ptt);
@@ -7327,7 +7630,7 @@ index 3765547..449c045 100644
          if (!atomic_load(&s_shutdown)) go_idle("INPUT LOST - PRESS AGAIN");
          return;
      }
-@@ -1046,6 +1177,11 @@ static void run_call(bool ptt, size_t waking_chunks)
+@@ -1046,6 +1184,11 @@ static void run_call(bool ptt, size_t waking_chunks)
          while ((ev = muse_voice_call_event(text, sizeof(text))) != MUSE_VOICE_CALL_EV_NONE) {
              switch (ev) {
              case MUSE_VOICE_CALL_EV_READY:
@@ -7339,7 +7642,7 @@ index 3765547..449c045 100644
                  c.live = true;
                  muse_state_set_caption(ptt ? "HOLD YELLOW TO TALK" : "IN A CALL - PRESS TO HANG UP");
                  break;
-@@ -1154,12 +1290,34 @@ static void run_call(bool ptt, size_t waking_chunks)
+@@ -1154,12 +1297,34 @@ static void run_call(bool ptt, size_t waking_chunks)
      muse_audio_write(silence, MUSE_AUDIO_CHUNK);
      muse_state_set_level(0);
      s_monitor_db = -100.0f;
@@ -7374,7 +7677,7 @@ index 3765547..449c045 100644
  static void voice_task(void *arg)
  {
      bool pending_down = false;
-@@ -1186,6 +1344,16 @@ static void voice_task(void *arg)
+@@ -1186,6 +1351,16 @@ static void voice_task(void *arg)
                  continue;
              }
  #endif
@@ -7391,7 +7694,7 @@ index 3765547..449c045 100644
              set_resting(rest);
              /* On battery Wi-Fi rests with the codecs, and between turns dozes
               * between beacons as xiaozhi's idle does; a press wakes it fully. */
-@@ -1217,6 +1385,29 @@ static void voice_task(void *arg)
+@@ -1217,6 +1392,29 @@ static void voice_task(void *arg)
                  muse_audio_loopback_test(muse_settings_volume());
                  pre_reset();
              }
@@ -7421,7 +7724,7 @@ index 3765547..449c045 100644
              /* The 20 ms read paces this loop. */
              idle_capture();
              if (xQueueReceive(s_queue, &ev, 0) != pdTRUE) {
-@@ -1263,7 +1454,12 @@ static void voice_task(void *arg)
+@@ -1263,7 +1461,12 @@ static void voice_task(void *arg)
          }
          size_t held;
          char why[96];
@@ -7435,7 +7738,7 @@ index 3765547..449c045 100644
          pending_down = false;
          if (short_press(held) && !wake) {
              muse_hatch_turn_cancel();
-@@ -1276,6 +1472,11 @@ static void voice_task(void *arg)
+@@ -1276,6 +1479,11 @@ static void voice_task(void *arg)
                  pre_reset();
                  continue;
              }
@@ -7447,7 +7750,7 @@ index 3765547..449c045 100644
  #endif
              too_short();
              continue;
-@@ -1294,11 +1495,24 @@ static void voice_task(void *arg)
+@@ -1294,11 +1502,24 @@ static void voice_task(void *arg)
      }
  }
  
@@ -7525,10 +7828,10 @@ index 81fc817..bd42dea 100644
 +void muse_voice_stop_waiting(void);
 +void muse_voice_quiet_tap(void);
 diff --git a/esp32/components/muse/muse_wifi.h b/esp32/components/muse/muse_wifi.h
-index 773547f..2c3545b 100644
+index 773547f..6da9bb8 100644
 --- a/esp32/components/muse/muse_wifi.h
 +++ b/esp32/components/muse/muse_wifi.h
-@@ -44,6 +44,14 @@ typedef struct {
+@@ -44,18 +44,32 @@ typedef struct {
      char ip[16];
      int rssi;
      char detail[40];          /* human-readable reason while connecting/failed */
@@ -7543,7 +7846,13 @@ index 773547f..2c3545b 100644
  } muse_wifi_status_t;
  
  typedef struct {
-@@ -56,6 +64,10 @@ typedef struct {
+     char ssid[MUSE_SSID_MAX + 1];
+     int8_t rssi;
+     bool secure;
++    bool enterprise;          /* signs in with a username and password (802.1X) */
+ } muse_wifi_ap_t;
+ 
+ #define MUSE_WIFI_SAVED_MAX 8
  typedef struct {
      char ssid[MUSE_SSID_MAX + 1];
      bool hidden;              /* joined by name; doesn't show in scans */
@@ -7551,10 +7860,11 @@ index 773547f..2c3545b 100644
 +    bool auto_join;           /* joins by itself when nearby; otherwise only when chosen */
 +    bool manual_ip;           /* the address below in place of DHCP */
 +    char ip[16], mask[16], gw[16], dns[16];
++    char identity[MUSE_WIFI_ID_MAX + 1];   /* enterprise username; empty for a shared password */
  } muse_wifi_saved_t;
  
  esp_err_t muse_wifi_start(void);
-@@ -81,8 +93,23 @@ esp_err_t muse_wifi_scan(void);
+@@ -81,8 +95,23 @@ esp_err_t muse_wifi_scan(void);
  bool muse_wifi_scanning(void);
  /* Copies the latest results (strongest first); *gen changes when they do. */
  int muse_wifi_scan_results(muse_wifi_ap_t *out, int max, uint32_t *gen);
@@ -7640,7 +7950,7 @@ index be9f358..61bfcb1 100644
 +# frames itself (muse_gallery.c), so transparency and disposal are right.
 +CONFIG_LV_USE_GIF=y
 diff --git a/esp32/main/CMakeLists.txt b/esp32/main/CMakeLists.txt
-index 7818684..2b07f9e 100644
+index 7818684..008ce52 100644
 --- a/esp32/main/CMakeLists.txt
 +++ b/esp32/main/CMakeLists.txt
 @@ -26,6 +26,7 @@ set(GADGET_SRCS
@@ -7651,8 +7961,16 @@ index 7818684..2b07f9e 100644
      "identity.c"
      "sdk_token_console.c"
      "config_store.c"
+@@ -51,6 +52,7 @@ set(GADGET_SRCS
+ set(GADGET_REQUIRES
+     nvs_flash
+     esp_wifi
++    wpa_supplicant
+     esp_event
+     esp_netif
+     esp_http_client
 diff --git a/esp32/main/app.c b/esp32/main/app.c
-index f3f7efb..f85b1a9 100644
+index f3f7efb..b05e574 100644
 --- a/esp32/main/app.c
 +++ b/esp32/main/app.c
 @@ -27,6 +27,7 @@
@@ -7671,17 +7989,20 @@ index f3f7efb..f85b1a9 100644
  #include "customer_product_info.h"
  #include "ble_coex.h"
  #if CONFIG_HOMEHUB_BLE_COMMANDS
-@@ -94,6 +96,9 @@
+@@ -94,6 +96,12 @@
  #if CONFIG_MUSE_ENABLED
  #include "muse_glue.h"
  #include "muse_input.h"
 +#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175
 +#include "muse_nav.h"
++#include "muse_quick.h"
++#include "muse_ui.h"
++#include <strings.h>
 +#endif
  // Muse joins Wi-Fi from its own settings, before or without pairing.
  #define WIFI_WITHOUT_PAIRING 1
  #else
-@@ -521,8 +526,16 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
+@@ -521,8 +529,16 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
          goto done;
      }
  
@@ -7699,7 +8020,7 @@ index f3f7efb..f85b1a9 100644
          // A probe on one channel takes a moment; a full scan takes seconds.
          n = join_scan(deadline, seen, channel, list->nets[0].ssid);
          scanned = n >= 0;
-@@ -603,9 +616,9 @@ static void disconnect_vm_transports(void) {
+@@ -603,9 +619,9 @@ static void disconnect_vm_transports(void) {
  }
  
  // What a reset erases. Saved Wi-Fi is not pairing state: an unpair keeps it,
@@ -7712,7 +8033,7 @@ index f3f7efb..f85b1a9 100644
  typedef enum {
      SETUP_RESET_KEEP_WIFI,
      SETUP_RESET_FORGET_WIFI,
-@@ -1148,6 +1161,85 @@ static void finish_vm_auth_refresh_task(void) {
+@@ -1148,6 +1164,85 @@ static void finish_vm_auth_refresh_task(void) {
      auth_lock_give();
  }
  
@@ -7798,7 +8119,7 @@ index f3f7efb..f85b1a9 100644
  static void vm_auth_refresh_task(void *arg) {
      (void)arg;
  
-@@ -1157,8 +1249,6 @@ static void vm_auth_refresh_task(void *arg) {
+@@ -1157,8 +1252,6 @@ static void vm_auth_refresh_task(void *arg) {
          if (!have_operation_gate) {
              ESP_LOGI(TAG, "skipping VM credential refresh; another operation is active");
              finish_vm_auth_refresh_task();
@@ -7807,7 +8128,7 @@ index f3f7efb..f85b1a9 100644
              return;
          }
      }
-@@ -1176,8 +1266,6 @@ static void vm_auth_refresh_task(void *arg) {
+@@ -1176,8 +1269,6 @@ static void vm_auth_refresh_task(void *arg) {
          operation_gate_give();
      }
      finish_vm_auth_refresh_task();
@@ -7816,7 +8137,7 @@ index f3f7efb..f85b1a9 100644
  }
  
  static void schedule_vm_auth_refresh(void) {
-@@ -1197,7 +1285,7 @@ static void schedule_vm_auth_refresh(void) {
+@@ -1197,7 +1288,7 @@ static void schedule_vm_auth_refresh(void) {
      s_last_vm_auth_refresh_attempt_us = now;
      auth_lock_give();
  
@@ -7825,7 +8146,7 @@ index f3f7efb..f85b1a9 100644
          auth_lock_take();
          s_vm_auth_refresh_pending = false;
          auth_lock_give();
-@@ -1941,9 +2029,60 @@ static cJSON *bug_report_command(
+@@ -1941,9 +2032,101 @@ static cJSON *bug_report_command(
  
  #endif  // CONFIG_HOMEHUB_BLE_COMMANDS
  
@@ -7858,6 +8179,47 @@ index f3f7efb..f85b1a9 100644
      const char *command, cJSON *params, const char *request_id,
      noise_ctrl_session_generation_t session_generation) {
 +#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175
++    if (strcmp(command, "apps.open") == 0) {
++        /* Checked here against the apps there are; opened on the next frame. */
++        const cJSON *app = cJSON_GetObjectItem(params, "app");
++        if (!cJSON_IsString(app) || !app->valuestring[0] || strlen(app->valuestring) > 20) {
++            return command_error("missing_param", "app is required: the name of an app on the gadget");
++        }
++        char names[200];
++        const char *found = muse_ui_find_app(app->valuestring, names, sizeof(names));
++        if (!found) {
++            char msg[260];
++            snprintf(msg, sizeof(msg), "no app called %s; there are %s", app->valuestring, names);
++            return command_error("unknown_app", msg);
++        }
++        muse_ui_open_app_request(found);
++        cJSON *result = cJSON_CreateObject();
++        cJSON_AddBoolToObject(result, "ok", true);
++        cJSON *payload = cJSON_AddObjectToObject(result, "payload");
++        cJSON_AddStringToObject(payload, "opened", found);
++        return result;
++    }
++    if (strcmp(command, "device.flashlight") == 0) {
++        /* Checked here, done on the UI task's next frame: nothing waits. */
++        const cJSON *on = cJSON_GetObjectItem(params, "on");
++        const cJSON *level = cJSON_GetObjectItem(params, "brightness");
++        if (!cJSON_IsBool(on)) return command_error("missing_param", "on (true or false) is required");
++        int pct = 100;
++        if (level && !cJSON_IsNull(level)) {
++            if (!cJSON_IsNumber(level) || level->valuedouble < 1 || level->valuedouble > 100) {
++                return command_error("bad_param", "brightness is a number from 1 to 100");
++            }
++            pct = (int)(level->valuedouble + 0.5);
++        }
++        bool want = cJSON_IsTrue(on);
++        muse_quick_torch_request(want ? pct : 0);
++        cJSON *result = cJSON_CreateObject();
++        cJSON_AddBoolToObject(result, "ok", true);
++        cJSON *payload = cJSON_AddObjectToObject(result, "payload");
++        cJSON_AddBoolToObject(payload, "on", want);
++        cJSON_AddNumberToObject(payload, "brightness", want ? pct : 0);
++        return result;
++    }
 +    if (strcmp(command, "maps.directions") == 0) {
 +        const cJSON *dest = cJSON_GetObjectItem(params, "destination");
 +        const cJSON *mode = cJSON_GetObjectItem(params, "mode");
@@ -7886,7 +8248,7 @@ index f3f7efb..f85b1a9 100644
  #if CONFIG_HOMEHUB_BLE_COMMANDS
      if (ble_commands_handles(command)) {
          return ble_commands_handle(command, params, request_id, session_generation);
-@@ -2331,6 +2470,8 @@ void app_wifi_set_credentials(const char *ssid, const char *password, bool hidde
+@@ -2331,6 +2514,8 @@ void app_wifi_set_credentials(const char *ssid, const char *password, bool hidde
  }
  
  bool app_wifi_forget(const char *ssid) {
@@ -7895,7 +8257,7 @@ index f3f7efb..f85b1a9 100644
      return wifi_known_forget(ssid);
  }
  
-@@ -2474,9 +2615,8 @@ static void hatch_vm_task(void *arg) {
+@@ -2474,9 +2659,8 @@ static void hatch_vm_task(void *arg) {
          }
          operation_gate_give();
      }
@@ -7906,7 +8268,7 @@ index f3f7efb..f85b1a9 100644
  }
  
  bool app_hatch_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap,
-@@ -2486,7 +2626,8 @@ bool app_hatch_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap,
+@@ -2486,7 +2670,8 @@ bool app_hatch_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap,
          .vm_name = vm_name, .name_cap = name_cap,
          .waiter = xTaskGetCurrentTaskHandle(),
      };
@@ -7916,7 +8278,7 @@ index f3f7efb..f85b1a9 100644
          return false;
      }
      ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-@@ -2517,7 +2658,7 @@ bool app_confirm_pairing_press(void) {
+@@ -2517,7 +2702,7 @@ bool app_confirm_pairing_press(void) {
  
  static void reset_setup_task(void *arg) {
      (void)arg;
@@ -7925,7 +8287,7 @@ index f3f7efb..f85b1a9 100644
      stack_monitor_record(NULL);
      vTaskDelete(NULL);
  }
-@@ -2666,6 +2807,7 @@ void app_run(void) {
+@@ -2666,6 +2851,7 @@ void app_run(void) {
  
      config_store_init();
      wifi_known_init();
@@ -7933,7 +8295,7 @@ index f3f7efb..f85b1a9 100644
  
  #if CONFIG_ESP_HOSTED_ENABLED
      wifi_mgr_init();   /* identity_init() reads the STA MAC from the coprocessor */
-@@ -2895,7 +3037,15 @@ void app_run(void) {
+@@ -2895,7 +3081,15 @@ void app_run(void) {
          // so bring the stack up now; it stays silent until advertising is on.
          // The CrowPanel starts it lazily instead, after muse_app_run() has
          // reserved its internal I2S DMA buffers.
@@ -7950,7 +8312,7 @@ index f3f7efb..f85b1a9 100644
  #endif
      }
  
-@@ -3001,7 +3151,7 @@ void app_run(void) {
+@@ -3001,7 +3195,7 @@ void app_run(void) {
          bool unpair = atomic_exchange_explicit(&s_unpair_pending, false,
                                                 memory_order_acq_rel);
          if (factory_reset) {
@@ -8016,7 +8378,7 @@ index 7f0c67d..6b0c6a0 100644
      sticky_power_hold();
  #endif
 diff --git a/esp32/main/muse_glue.c b/esp32/main/muse_glue.c
-index 0c74b08..1fb6583 100644
+index 0c74b08..79116e6 100644
 --- a/esp32/main/muse_glue.c
 +++ b/esp32/main/muse_glue.c
 @@ -37,6 +37,7 @@
@@ -8117,7 +8479,7 @@ index 0c74b08..1fb6583 100644
  }
  
  static void op_wifi_apply(void) {
-@@ -278,9 +327,75 @@ static int op_wifi_saved(muse_wifi_saved_t *out, int max) {
+@@ -278,9 +327,77 @@ static int op_wifi_saved(muse_wifi_saved_t *out, int max) {
          n++;
      }
      portEXIT_CRITICAL(&s_lock);
@@ -8130,6 +8492,7 @@ index 0c74b08..1fb6583 100644
 +        strlcpy(out[i].mask, o.mask, sizeof(out[i].mask));
 +        strlcpy(out[i].gw, o.gw, sizeof(out[i].gw));
 +        strlcpy(out[i].dns, o.dns, sizeof(out[i].dns));
++        strlcpy(out[i].identity, o.identity, sizeof(out[i].identity));
 +    }
      return n;
  }
@@ -8144,6 +8507,7 @@ index 0c74b08..1fb6583 100644
 +    strlcpy(o.mask, in->mask, sizeof(o.mask));
 +    strlcpy(o.gw, in->gw, sizeof(o.gw));
 +    strlcpy(o.dns, in->dns, sizeof(o.dns));
++    strlcpy(o.identity, in->identity, sizeof(o.identity));
 +    wifi_opts_set(&o);
 +    keeper_kick(KEEP_OPTS);
 +}
@@ -8193,7 +8557,18 @@ index 0c74b08..1fb6583 100644
  static void op_wifi_forget(const char *ssid) {
      if (!ssid || !ssid[0]) {
          op_wifi_set("", "");
-@@ -348,6 +463,13 @@ static bool op_wifi_scanning(void) {
+@@ -320,6 +437,10 @@ static void scan_task(void *arg) {
+             strlcpy(ap->ssid, found[i].ssid, sizeof(ap->ssid));
+             ap->rssi = found[i].rssi;
+             ap->secure = found[i].auth_mode != WIFI_AUTH_OPEN;
++            uint8_t m = found[i].auth_mode;
++            ap->enterprise = m == WIFI_AUTH_WPA2_ENTERPRISE || m == WIFI_AUTH_WPA3_ENTERPRISE
++                             || m == WIFI_AUTH_WPA2_WPA3_ENTERPRISE || m == WIFI_AUTH_WPA_ENTERPRISE
++                             || m == WIFI_AUTH_WPA3_ENT_192;
+             if (saved_locked(ap->ssid)) s_saw_saved_us = now;
+         }
+         s_scan_gen++;
+@@ -348,6 +469,13 @@ static bool op_wifi_scanning(void) {
      return s_scanning;
  }
  
@@ -8207,7 +8582,7 @@ index 0c74b08..1fb6583 100644
  static int op_wifi_scan_results(muse_wifi_ap_t *out, int max, uint32_t *gen) {
      portENTER_CRITICAL(&s_lock);
      int n = s_ap_count < max ? s_ap_count : max;
-@@ -406,6 +528,7 @@ static const muse_link_ops_t s_ops = {
+@@ -406,6 +534,7 @@ static const muse_link_ops_t s_ops = {
      .wifi_scan = op_wifi_scan,
      .wifi_scanning = op_wifi_scanning,
      .wifi_scan_results = op_wifi_scan_results,
@@ -8215,7 +8590,7 @@ index 0c74b08..1fb6583 100644
      .ble_apply = op_ble_apply,
      .ble_started = op_ble_started,
      .hatch_linked = op_hatch_linked,
-@@ -424,6 +547,8 @@ static const muse_link_ops_t s_ops = {
+@@ -424,6 +553,8 @@ static const muse_link_ops_t s_ops = {
      .ble_quiet = ble_server_set_quiet,
      .wifi_saved = op_wifi_saved,
      .wifi_forget = op_wifi_forget,
@@ -8224,7 +8599,7 @@ index 0c74b08..1fb6583 100644
  };
  
  // ---- Keeper: joins a saved network and applies BLE, on an internal stack ----
-@@ -510,6 +635,10 @@ static void keeper_task(void *arg) {
+@@ -510,6 +641,10 @@ static void keeper_task(void *arg) {
      stack_monitor_t stack = STACK_MONITOR_INIT;
  
      for (;;) {
@@ -8235,7 +8610,7 @@ index 0c74b08..1fb6583 100644
          if (pending & (KEEP_SAVE | KEEP_FORGET)) {
              save_saved(pending, &next_try);
              reload_creds(&joined_gen);
-@@ -719,3 +848,5 @@ const char *muse_voice_call_device_id(void) {
+@@ -719,3 +854,5 @@ const char *muse_voice_call_device_id(void) {
      return identity_node_id();
  }
  #endif
@@ -8255,7 +8630,7 @@ index a39b4d1..831bf9d 100644
  void muse_glue_link_ready(void);
  // The LED backend for Muse builds: Link's status, shown on the display.
 diff --git a/esp32/main/noise_control.cpp b/esp32/main/noise_control.cpp
-index 47f0972..2441669 100644
+index 47f0972..5a059aa 100644
 --- a/esp32/main/noise_control.cpp
 +++ b/esp32/main/noise_control.cpp
 @@ -84,6 +84,11 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
@@ -8270,7 +8645,7 @@ index 47f0972..2441669 100644
  #define RECONNECT_DELAY_STEP_MS   250
  #define KEEPALIVE_INTERVAL_MS     60000
  #define POWER_SAVE_QUIET_MS       1000    // noise_ctrl_set_power_save(): quiet this long,
-@@ -1405,6 +1410,25 @@ static char *build_register_json(void) {
+@@ -1405,6 +1410,58 @@ static char *build_register_json(void) {
      add_register_metadata_string(&metadata, params, "network_ssid", wifi_ssid);
  
      cJSON *commands = cJSON_CreateObject();
@@ -8292,11 +8667,44 @@ index 47f0972..2441669 100644
 +                    req, opt);
 +        cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "maps.directions"), "timeout_ms", 45000);
 +    }
++    {
++        /* The torch: the whole screen white (Quick Actions' flashlight). */
++        cJSON *req = cJSON_CreateObject();
++        cJSON *on = cJSON_CreateObject();
++        cJSON_AddStringToObject(on, "type", "boolean");
++        cJSON_AddStringToObject(on, "description", "true to turn the flashlight on, false to turn it off.");
++        cJSON_AddItemToObject(req, "on", on);
++        cJSON *opt = cJSON_CreateObject();
++        cJSON *level = cJSON_CreateObject();
++        cJSON_AddStringToObject(level, "type", "integer");
++        cJSON_AddStringToObject(level, "description", "How bright, 1 to 100 (percent); default 100. Only with on=true.");
++        cJSON_AddNumberToObject(level, "minimum", 1);
++        cJSON_AddNumberToObject(level, "maximum", 100);
++        cJSON_AddItemToObject(opt, "brightness", level);
++        {
++            cJSON *areq = cJSON_CreateObject();
++            cJSON *app = string_param("The app to open: \"Music\" (songs on the card), \"Media\" (videos/GIFs and "
++                                      "photos on the card; also \"Video\"), \"Maps\", \"Weather\", \"Notes\", "
++                                      "\"Recorder\", \"Compass\", \"Backtrack\", \"Files\", \"Spotify\", "
++                                      "\"Redline\" or \"Settings\".");
++            cJSON_AddItemToObject(areq, "app", app);
++            add_command(commands, "apps.open",
++                        "Open an app on the gadget's screen, closing any other app first. Use when the user asks "
++                        "to open, show, start or play something on the gadget: music opens Music, a video or "
++                        "photos opens Media. Returns the app opened.",
++                        areq, nullptr);
++        }
++        add_command(commands, "device.flashlight",
++                    "Turn the gadget's flashlight on or off: its whole screen lights white at the brightness "
++                    "asked for, and a tap on the screen also turns it off. Returns whether it's on and how "
++                    "bright. Use when the user asks for a light, a flashlight or a torch.",
++                    req, opt);
++    }
 +#endif
      add_command(commands, "device.health",
                  "Report basic Link health, including battery level (percent), "
                  "voltage, and whether it is charging or on USB power; each is "
-@@ -1923,10 +1947,12 @@ enum session_result_t {
+@@ -1923,10 +1980,12 @@ enum session_result_t {
      SESSION_AUTH_FAILED,
  };
  
@@ -8310,7 +8718,7 @@ index 47f0972..2441669 100644
      if (result == SESSION_AUTH_FAILED) {
          *short_failures = 0;
          *backoff_ms = RECONNECT_AUTH_FAILED_MS;
-@@ -1935,11 +1961,16 @@ static bool update_reconnect_policy(session_result_t result,
+@@ -1935,11 +1994,16 @@ static bool update_reconnect_policy(session_result_t result,
      if (up_ms > STABLE_SESSION_MS) {
          *short_failures = 0;
          *backoff_ms = RECONNECT_MIN_MS;
@@ -8328,7 +8736,7 @@ index 47f0972..2441669 100644
      if (*short_failures >= VM_REFRESH_FAILURES) {
          *short_failures = 0;
          return true;
-@@ -2520,11 +2551,18 @@ cleanup:
+@@ -2520,11 +2584,18 @@ cleanup:
      return result;
  }
  
@@ -8349,7 +8757,7 @@ index 47f0972..2441669 100644
      while (s_running) {
          if (s_vm_id[0] == '\0') {
              vTaskDelay(pdMS_TO_TICKS(500));
-@@ -2533,7 +2571,8 @@ static void noise_ctrl_task(void *arg) {
+@@ -2533,7 +2604,8 @@ static void noise_ctrl_task(void *arg) {
          uint64_t t0 = esp_timer_get_time();
          session_result_t result = run_session(&stack);
          uint64_t up_ms = (esp_timer_get_time() - t0) / 1000;
@@ -8359,7 +8767,7 @@ index 47f0972..2441669 100644
              notify_status("ws_refresh_needed");
          }
          if (result == SESSION_AUTH_FAILED) {
-@@ -2595,6 +2634,11 @@ extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
+@@ -2595,6 +2667,11 @@ extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
          }
      }
  
@@ -8372,10 +8780,10 @@ index 47f0972..2441669 100644
      s_vm_id[sizeof(s_vm_id) - 1] = '\0';
      store_wifi_ssid(network_ssid);
 diff --git a/esp32/main/wifi_mgr.c b/esp32/main/wifi_mgr.c
-index 4c7474a..d31e68d 100644
+index 4c7474a..1ac83f4 100644
 --- a/esp32/main/wifi_mgr.c
 +++ b/esp32/main/wifi_mgr.c
-@@ -15,8 +15,10 @@
+@@ -15,12 +15,15 @@
   */
  
  #include "wifi_mgr.h"
@@ -8386,7 +8794,12 @@ index 4c7474a..d31e68d 100644
  #include <stdlib.h>
  #include <stdatomic.h>
  
-@@ -148,10 +150,84 @@ static bool drop_rssi_floor(uint8_t reason) {
+ #include "esp_wifi.h"
++#include "esp_eap_client.h"
+ #include "esp_event.h"
+ #include "esp_netif.h"
+ #include "esp_log.h"
+@@ -148,10 +151,84 @@ static bool drop_rssi_floor(uint8_t reason) {
  }
  #endif
  
@@ -8471,7 +8884,7 @@ index 4c7474a..d31e68d 100644
      } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
          const wifi_event_sta_disconnected_t *ev =
              (const wifi_event_sta_disconnected_t *)data;
-@@ -242,6 +318,12 @@ void wifi_mgr_init(void) {
+@@ -242,6 +319,13 @@ void wifi_mgr_init(void) {
  bool wifi_mgr_connect(const char *ssid, const char *password, int timeout_ms) {
      if (!s_inited) wifi_mgr_init();
  
@@ -8479,13 +8892,41 @@ index 4c7474a..d31e68d 100644
 +    wifi_opts_t opts;
 +    wifi_opts_get(ssid, &opts);
 +    bool manual = opts.manual_ip && wifi_opts_manual_valid(&opts);
++    bool enterprise = opts.identity[0] != '\0';
 +    wifi_mgr_set_ip_config(manual, opts.ip, opts.mask, opts.gw, opts.dns);
 +
      TickType_t started = xTaskGetTickCount();
      TickType_t timeout_ticks = pdMS_TO_TICKS(timeout_ms);
      bool connected = false;
-@@ -280,6 +362,15 @@ bool wifi_mgr_connect(const char *ssid, const char *password, int timeout_ms) {
+@@ -274,12 +358,41 @@ bool wifi_mgr_connect(const char *ssid, const char *password, int timeout_ms) {
+     // 64-char PSK fills the whole field. wc is zeroed, so shorter values stay
+     // NUL-padded.
+     memcpy(wc.sta.ssid, ssid, strnlen(ssid, sizeof(wc.sta.ssid)));
+-    if (password) {
++    if (password && !enterprise) {
+         memcpy(wc.sta.password, password,
+                strnlen(password, sizeof(wc.sta.password)));
      }
++    // Enterprise (802.1X): the username and password go to the network's
++    // sign-in server (PEAP or TTLS, whichever it offers) instead of making
++    // the key. The same name goes out as the outer identity, as most
++    // eduroam realms expect. The server's certificate isn't checked yet:
++    // there's no way to pick a CA on the device.
++    esp_wifi_sta_enterprise_disable();
++    esp_eap_client_clear_identity();
++    esp_eap_client_clear_username();
++    esp_eap_client_clear_password();
++    if (enterprise) {
++        const unsigned char *id = (const unsigned char *)opts.identity;
++        int id_len = (int)strlen(opts.identity);
++        int pw_len = password ? (int)strlen(password) : 0;
++        esp_eap_client_set_identity(id, id_len);
++        esp_eap_client_set_username(id, id_len);
++        if (pw_len) esp_eap_client_set_password((const unsigned char *)password, pw_len);
++        esp_err_t ent = esp_wifi_sta_enterprise_enable();
++        if (ent != ESP_OK) ESP_LOGW(TAG, "enterprise sign-in unavailable (%s)", esp_err_to_name(ent));
++        ESP_LOGI(TAG, "enterprise network: signing in as a %d-character username", id_len);
++    }
      wc.sta.threshold.authmode = WIFI_AUTH_OPEN;
      wc.sta.pmf_cfg.capable = true;
 +    // WPA3: both ways of deriving the password element. Newer access points
@@ -8500,7 +8941,7 @@ index 4c7474a..d31e68d 100644
  #if CONFIG_MUSE_ENABLED
      // Beacons between wakes in max modem sleep (Muse asleep on battery):
      // about 1 s at the usual 102.4 ms interval, a third of the wakes of the
-@@ -432,6 +523,45 @@ esp_netif_t *wifi_mgr_get_netif(void) {
+@@ -432,6 +545,45 @@ esp_netif_t *wifi_mgr_get_netif(void) {
      return s_sta_netif;
  }
  
@@ -8546,7 +8987,7 @@ index 4c7474a..d31e68d 100644
  int wifi_mgr_scan(wifi_scan_entry_t *out, int max_entries, uint8_t channel,
                    const char *target_ssid) {
      if (!s_inited || !out || max_entries <= 0) return 0;
-@@ -511,6 +641,11 @@ int wifi_mgr_scan(wifi_scan_entry_t *out, int max_entries, uint8_t channel,
+@@ -511,6 +663,11 @@ int wifi_mgr_scan(wifi_scan_entry_t *out, int max_entries, uint8_t channel,
      for (int i = 0; i < want; i++) {
          const char *ssid = (const char *)recs[i].ssid;
          if (ssid[0] == '\0') continue;
@@ -8558,7 +8999,7 @@ index 4c7474a..d31e68d 100644
  
          int found = -1;
          for (int j = 0; j < n; j++) {
-@@ -553,6 +688,9 @@ int wifi_mgr_scan(wifi_scan_entry_t *out, int max_entries, uint8_t channel,
+@@ -553,6 +710,9 @@ int wifi_mgr_scan(wifi_scan_entry_t *out, int max_entries, uint8_t channel,
      xSemaphoreGive(s_scan_mutex);
  
      ESP_LOGI(TAG, "scan: %d records -> %d unique SSIDs", (int)want, n);

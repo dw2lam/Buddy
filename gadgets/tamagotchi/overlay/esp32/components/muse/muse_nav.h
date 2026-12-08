@@ -13,6 +13,9 @@ void muse_nav_view(int z, double cx, double cy, int w, int h);     /* the map mo
 void muse_nav_tick(void);
 bool muse_nav_busy(void);
 void muse_nav_close(void);
+/* As Maps opens, before its tiles: sets aside a route's memory in one piece,
+ * leaving keep_free bytes of PSRAM. False if there wasn't room. */
+bool muse_nav_reserve(size_t keep_free);
 
 /* Maps' search sheet (the magnifier). */
 void muse_nav_search(void);

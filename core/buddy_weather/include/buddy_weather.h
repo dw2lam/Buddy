@@ -106,6 +106,9 @@ typedef struct {
     /* Optional: a position fix. False when there's none, and IP geolocation
      * is used instead. Called on the weather task. */
     bool (*location)(double *lat, double *lon);
+    /* Optional: the name of the place location() gives, when the host knows
+     * it (a place set by hand); NULL or empty names it from IP as before. */
+    const char *(*location_name)(void);
     /* Required: true while the network can reach the internet. */
     bool (*online)(void);
     /* Optional: true skips refreshing (screen off). */

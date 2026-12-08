@@ -129,10 +129,39 @@ void buddy_gps_echo(int seconds)
     s_echo_until = seconds > 0 ? esp_timer_get_time() + (int64_t)seconds * 1000000 : 0;
 }
 
+static bool s_mock;
+static double s_mock_lat, s_mock_lon;
+
+void buddy_gps_set_mock(bool on, double lat, double lon)
+{
+    portENTER_CRITICAL(&s_mux);
+    s_mock = on;
+    s_mock_lat = lat;
+    s_mock_lon = lon;
+    portEXIT_CRITICAL(&s_mux);
+}
+
 void buddy_gps_status(buddy_gps_status_t *out)
 {
     int64_t now = esp_timer_get_time();
     portENTER_CRITICAL(&s_mux);
+    if (s_mock && !s_fix.valid) {
+        /* Standing still at the mock point, with a good fix. */
+        memset(out, 0, sizeof(*out));
+        out->fix.valid = true;
+        out->fix.lat = s_mock_lat;
+        out->fix.lon = s_mock_lon;
+        out->fix.hdop = 0.9f;
+        out->fix.sats = 9;
+        out->fix.sky_view = out->fix.sky_heard = 12;
+        out->fix.sky_best = 40;
+        out->fix.rmc_ms = -1;
+        out->heard = true;
+        out->baud = s_baud;
+        out->speed_age_ms = UINT32_MAX;
+        portEXIT_CRITICAL(&s_mux);
+        return;
+    }
     out->fix = s_fix;
     out->heard = s_heard;
     out->good = s_good;

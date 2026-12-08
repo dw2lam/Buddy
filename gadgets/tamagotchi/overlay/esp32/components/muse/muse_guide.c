@@ -427,14 +427,14 @@ static void build_pages(void)
                 if (g == MUSE_GESTURE_HOLD) {
                     snprintf(note, sizeof(note), "Holding button %c works the same way. ", 'A' + b);
                 } else {
-                    /* The same 2 s: a press starts it, the next one lets go (muse_buttons.c fire). */
-                    snprintf(note, sizeof(note), "Or %s %c, speak after 2 seconds, then %s again to send. ", HOW[g],
-                             'A' + b, HOW[g]);
+                    /* A press starts it, the next one lets go (muse_buttons.c fire). */
+                    snprintf(note, sizeof(note), "Or %s %c, speak, then %s again to send. ", HOW[g], 'A' + b,
+                             HOW[g]);
                 }
             }
         }
         strlcat(note, "Tap the mic on the face to type.", sizeof(note));
-        p = simple_page("Talk to Muse", "Hold BOOT. After 2 seconds Muse is listening. Speak, then let go.", note);
+        p = simple_page("Talk to Muse", "Hold BOOT and speak; Muse listens right away. Let go to send.", note);
         plate_art(p, &bui_glyph_mic, NULL, 0x30d158);
     }
 

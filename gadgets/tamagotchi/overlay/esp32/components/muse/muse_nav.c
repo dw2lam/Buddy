@@ -143,6 +143,65 @@ typedef struct {
 } job_t;
 
 #define ARENA_MARGIN (64 * 1024)   /* left for the rest of the app while it plans */
+#define ARENA_CAP (360 * 1024)     /* set aside at most: ~10,000 nodes, Stratford to Kitchener and on */
+#define ARENA_KEEP (192 * 1024)    /* left over the tiles, for their pieces */
+
+/* The route's arena, set aside when Maps opens (muse_nav_reserve), before
+ * the tiles take PSRAM and leave it in pieces too small for one: a route
+ * found later used to fail "not enough memory" with plenty free in all. */
+static void *s_arena;
+static size_t s_arena_size;
+
+/* Search nodes and cache blocks for an arena of `spare` bytes (see route_task). */
+static void arena_shape(size_t spare, uint16_t *blocks_out, uint32_t *nodes_out)
+{
+    uint32_t nodes = 16000;
+    uint16_t blocks = 16;
+    while (nodes > 3000 && buddy_route_mem_size(blocks, nodes) > spare) {
+        nodes -= 1000;
+        if (blocks > 6) blocks -= 2;
+    }
+    while (blocks < 64 && buddy_route_mem_size(blocks + 4, nodes) <= spare) blocks += 4;
+    while (blocks == 64 && nodes < 24000 && buddy_route_mem_size(blocks, nodes + 1000) <= spare) nodes += 1000;
+    *blocks_out = blocks;
+    *nodes_out = nodes;
+}
+
+bool muse_nav_reserve(size_t keep_free)
+{
+    if (s_arena) return true;
+    /* Whatever's left once keep_free (the tiles) and a margin are kept, up
+     * to a region-wide one: 14,000 nodes reach Toronto from Waterloo by car,
+     * 3,000 still cross a town. */
+    size_t free_now = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    size_t big = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    /* Capped, and with room over keep_free: PSRAM is in pieces, and the
+     * tiles need theirs whole (128 KB each). */
+    size_t spare = free_now > keep_free + ARENA_KEEP ? free_now - keep_free - ARENA_KEEP : 0;
+    if (spare > ARENA_CAP) spare = ARENA_CAP;
+    if (spare > big) spare = big;
+    uint16_t blocks;
+    uint32_t nodes;
+    arena_shape(spare, &blocks, &nodes);
+    size_t size = buddy_route_mem_size(blocks, nodes);
+    if (size <= spare) {
+        s_arena = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (s_arena) {
+            s_arena_size = size;
+            ESP_LOGI(TAG, "route arena set aside: %u KB (%u nodes)", (unsigned)(size / 1024), (unsigned)nodes);
+            return true;
+        }
+    }
+    ESP_LOGW(TAG, "no route arena set aside (%u KB free)", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+    return false;
+}
+
+static void arena_release(void)
+{
+    heap_caps_free(s_arena);
+    s_arena = NULL;
+    s_arena_size = 0;
+}
 
 static void route_task(void *arg)
 {
@@ -155,17 +214,20 @@ static void route_task(void *arg)
      * nodes. Maps open leaves ~0.5-0.7 MB; fixed sizes used to fall back to a
      * 12,000-node arena there, and a 114 km drive failed. */
     size_t big = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    size_t spare = big > ARENA_MARGIN ? big - ARENA_MARGIN : 0;
-    uint32_t nodes = 16000;
-    uint16_t blocks = 16;
-    while (nodes > 6000 && buddy_route_mem_size(blocks, nodes) > spare) {
-        nodes -= 1000;
-        if (blocks > 8) blocks -= 2;
+    uint32_t nodes;
+    uint16_t blocks;
+    size_t mem_size;
+    void *mem;
+    bool own = !s_arena;   /* the one set aside, else one made now */
+    if (!own) {
+        arena_shape(s_arena_size, &blocks, &nodes);
+        mem_size = s_arena_size;
+        mem = s_arena;
+    } else {
+        arena_shape(big > ARENA_MARGIN ? big - ARENA_MARGIN : 0, &blocks, &nodes);
+        mem_size = buddy_route_mem_size(blocks, nodes);
+        mem = heap_caps_malloc(mem_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     }
-    while (blocks < 64 && buddy_route_mem_size(blocks + 4, nodes) <= spare) blocks += 4;
-    while (blocks == 64 && nodes < 24000 && buddy_route_mem_size(blocks, nodes + 1000) <= spare) nodes += 1000;
-    size_t mem_size = buddy_route_mem_size(blocks, nodes);
-    void *mem = heap_caps_malloc(mem_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     buddy_route_t *r = NULL;
     int err = !pack_path(j.mode, path, sizeof(path)) ? BUDDY_ROUTE_ERR_IO
               : !mem                                  ? BUDDY_ROUTE_ERR_NOMEM
@@ -178,7 +240,7 @@ static void route_task(void *arg)
     if (!err) err = buddy_route_snap(r, j.tlat, j.tlon, 1000, &to);
     if (!err) err = buddy_route_find(r, &from, &to, NULL, &res);
     if (r) buddy_route_close(r);
-    heap_caps_free(mem);
+    if (own) heap_caps_free(mem);
     if (err) {
         snprintf(s_err, sizeof(s_err), "%s", err == BUDDY_ROUTE_ERR_NOT_FOUND ? "No road near there"
                                          : err == BUDDY_ROUTE_ERR_NO_ROUTE    ? "No way there"
@@ -1414,4 +1476,5 @@ void muse_nav_close(void)
     s_pts = NULL;
     s_stepv = NULL;
     s_draw = NULL;
+    arena_release();
 }

@@ -46,3 +46,7 @@ void buddy_gps_set_led(int period_ms, int on_ms);
 void buddy_gps_echo(int seconds);
 /* Feeds NMEA as if the module sent it, for tests and replays. Needs no start. */
 void buddy_gps_inject(const char *nmea);
+/* A standing fix at lat, lon, as if the module had one there, for demos and
+ * the bench: status reports it while there's no real fix. on false ends it.
+ * Needs no start. */
+void buddy_gps_set_mock(bool on, double lat, double lon);

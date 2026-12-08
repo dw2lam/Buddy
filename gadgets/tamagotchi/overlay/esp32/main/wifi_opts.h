@@ -9,12 +9,17 @@
 
 #define WIFI_OPTS_MAX 8
 #define WIFI_OPTS_SSID_MAX 32
+#define WIFI_OPTS_ID_MAX 64
 
 typedef struct {
     char ssid[WIFI_OPTS_SSID_MAX + 1];
     bool auto_join;
     bool manual_ip;
     char ip[16], mask[16], gw[16], dns[16];   // dotted quads; dns may be empty
+    // WPA2/WPA3-Enterprise (eduroam and the like): the username it signs in
+    // with, its password being the saved one. Empty for a network with a
+    // single shared password.
+    char identity[WIFI_OPTS_ID_MAX + 1];
 } wifi_opts_t;
 
 // Loads them. Needs an internal-RAM stack (NVS); call once at boot.

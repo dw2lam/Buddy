@@ -735,7 +735,10 @@ static void on_touch(lv_event_t *e)
 
 static void on_delete(lv_event_t *e)
 {
-    (void)e;
+    /* A page holding an old keyboard can be deleted (asynchronously) after
+     * the next keyboard is made, as when a username's Done opens the
+     * password: only the current keyboard's going clears the state. */
+    if (lv_event_get_current_target(e) != s_kb) return;
     if (s_repeat) lv_timer_delete(s_repeat);
     s_repeat = NULL;
     s_kb = NULL;
@@ -772,6 +775,12 @@ lv_obj_t *muse_qwerty_create(lv_obj_t *parent, lv_obj_t *ta)
     s_ntaps = 0;
     s_swiped = 0;
     letter_centres();
+    /* An old keyboard still waiting to be deleted no longer owns the timer. */
+    if (s_repeat) lv_timer_delete(s_repeat);
+    s_repeat = NULL;
+    s_down = NULL;
+    s_npath = 0;
+    s_swiping = false;
     s_kb = lv_obj_create(parent);
     lv_obj_remove_style_all(s_kb);
     lv_obj_set_size(s_kb, W, STRIP_H + ROWS * ROW_PITCH);

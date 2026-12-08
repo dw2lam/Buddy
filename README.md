@@ -73,8 +73,80 @@ GPS: 66.9 × 78.2 × 32 mm, with a steel MagSafe ring on the back. Everything is
 
 ![Lineup](cad/images/lineup.jpg)
 
+## Feature flags
+
+Compile-time switches, set for the Stratford demo (December 2026). Flip them back
+for normal use.
+
+| Flag | Where | Now | What it does |
+| --- | --- | --- | --- |
+| `MUSE_GPS_ON` | `components/muse/muse_app.c` | `0` | `0`: the GPS isn't started; a mock fix at the University of Waterloo Stratford campus (125 St. Patrick St, 43.36794, -80.98211) stands in, so Maps and directions start there. `1`: the real BE-220. |
+| `WX_FIXED_NAME` / `_LAT` / `_LON` | `components/muse/muse_weather.c` | Stratford | Weather for a fixed place instead of the Wi-Fi location. |
+| `HOLD_TO_TALK_MS` | `components/muse/muse_input.c` | `250` | How long BOOT is held before the mic opens. |
+| `WAIT_QUIET_S` | `components/muse/muse_voice.c` | `8` | Seconds of waiting for Muse before a counter shows. |
+| `ARENA_CAP` / `ARENA_KEEP` | `components/muse/muse_nav.c` | 360 / 192 KB | The most route memory Maps sets aside when it opens, and what it leaves for the tiles. |
+
+## Tool calling (Muse commands)
+
+Muse can call commands on the gadget during a conversation. When the device
+connects, it lists them in `link.register` (`main/noise_control.cpp`, each one an
+`add_command(commands, name, description, required, optional)` with a JSON
+schema). Muse then invokes them over the control connection, and
+`on_ws_command()` in `main/app.c` handles each call. A handler checks its
+parameters and returns `{ok, payload}` or `command_error(code, message)`. Slow
+work returns `{"_async": true}` and answers later with
+`noise_ctrl_send_command_result`. Handlers run on Link's task, so anything that
+touches the screen is queued for the UI task (`muse_quick_torch_request`,
+`muse_nav_request`, `muse_ui_open_app_request`).
+
+| Command | Status | What it does |
+| --- | --- | --- |
+| `maps.directions` | works | `destination`, optional `mode` (drive/walk/bike). It opens Maps, finds the place and routes from where the gadget is, then replies with the time and distance (async). |
+| `device.flashlight` | works | `on`, optional `brightness` 1–100. |
+| `apps.open` | not called yet | `app`: Music, Media (also "video" or "photos"), Maps, Weather and the rest. |
+| `device.health`, `device.discover` | from base | Status and what the gadget can do. |
+| `display.draw_url`, `display.draw_file`, `display.show_animation` | from base | Put a picture or animation on the screen. |
+| `voice.configure`, `sensors.read`, `camera.capture`, `device.ota` | from base | Where the board supports them. |
+
+A new command needs three things: an `add_command` entry with a clear
+description (Muse chooses tools by it), a handler in `on_ws_command`, and a
+console twin for testing without Muse (`>nav=DEST`, `>torch=PCT`). The device
+logs `invoke request: command=…` when Muse calls one, and `said: …` with its reply.
+
+## Work in progress
+
+- **`apps.open`** (open an app on the gadget, such as Music or Media for "play
+  video") is registered with Muse and handled on the device, but Muse doesn't
+  call it yet. Asked to "open music", it opened Music on the paired Mac instead.
+  It needs Muse to prefer the gadget's command.
+- **Enterprise Wi-Fi** (eduroam) joins, but the server's certificate isn't checked
+  yet.
+- **Maps:** routes are verified from the console (`>nav=`) and through Muse's
+  `maps.directions`. Opening Maps from the touchscreen after the memory changes
+  hasn't been retested on the device.
+- **Console logging:** the device logs the first 200 characters of each Muse reply
+  (`said:`), for checking answers over USB. Take it out before a release.
+- **Upstream SDK:** `muse-gadget-sdk` main is far ahead of `base/` (capability
+  registry, `device.guide`, WASM apps) and isn't merged.
+
 ## Latest changes
 
+- **Wi-Fi with a login:** WPA2/WPA3-Enterprise networks such as eduroam ask for a
+  username, then the password. Each saved network's page has a Username row.
+- **Fixed a crash** typing into Wi-Fi fields: an old keyboard's delete ran after
+  the new one was made.
+- **Talking:** holding BOOT opens the mic after 250 ms.
+- **Replies:** the answer shows up as soon as it's in, rather than after a silent
+  reading-pace delay. That's about 2.6 s on the device, from about 12 s. Three
+  dots show while it's still coming, and the text shrinks to fit without
+  scrolling. There's no "NOTE SENT" or thinking screen in between.
+- **Muse commands:** `device.flashlight` (`on`, `brightness` 1–100) turns the
+  torch on and off, verified end to end with Muse. Console: `>torch=PCT`.
+- **Maps memory:** Maps had stopped finding room to open or route. It now reads
+  the tile index from the card as it goes (about 400 KB less in memory), drops
+  the home-screen pictures first, and sets route memory aside as it opens.
+  Stratford to the Festival Theatre (1.8 km) and to Kitchener City Hall (46.8
+  km, about 5 s) both route.
 - **Simulator:**
   - The case from its CAD, with working A/B/C, PWR and BOOT; trackpad swipes; Mac
     keyboard typing; a `simulator/` entry point.

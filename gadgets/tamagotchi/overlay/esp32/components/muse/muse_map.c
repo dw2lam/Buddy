@@ -38,6 +38,7 @@
 #include "muse_clock.h"
 #include "muse_locate.h"
 #include "muse_nav.h"
+#include "muse_scroll.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
 
 #define MAP_DIR "/sdcard/Maps"
@@ -75,7 +76,12 @@ typedef struct {
 static FILE *s_f;
 static range_t *s_ranges;
 static int s_nranges, s_zmin, s_zmax;
-static uint32_t *s_index;
+/* The tile index stays on the card (8 bytes a tile: 400 KB for Ontario,
+ * which Maps needs for its tiles and a route), read an entry at a time
+ * through a handle of its own, by the UI and the loader alike. */
+static FILE *s_idx_f;
+static uint32_t s_idx_off;
+static SemaphoreHandle_t s_idx_lock;
 static slot_t s_slot[SLOTS];
 static int s_nslots;      /* how many got their pixels: as many as fit, MIN_SLOTS at least */
 static want_t s_want[WANT_MAX];
@@ -149,14 +155,23 @@ static bool where(double *lat, double *lon, float *acc)
 
 /* ---- the pack ---- */
 
+static uint32_t u32(const uint8_t *p);
+
 static bool find(int z, uint32_t x, uint32_t y, uint32_t *off, uint32_t *len)
 {
     for (int i = 0; i < s_nranges; i++) {
         const range_t *r = &s_ranges[i];
         if (r->z == z && x - r->x0 < r->w && y - r->y0 < r->h) {
             uint32_t e = r->first + (y - r->y0) * r->w + (x - r->x0);
-            *off = s_index[2 * e];
-            *len = s_index[2 * e + 1];
+            uint8_t ent[8];
+            bool ok = false;
+            if (s_idx_f && xSemaphoreTake(s_idx_lock, portMAX_DELAY) == pdTRUE) {
+                ok = !fseek(s_idx_f, (long)(s_idx_off + (size_t)e * 8), SEEK_SET) && fread(ent, 1, 8, s_idx_f) == 8;
+                xSemaphoreGive(s_idx_lock);
+            }
+            if (!ok) return false;
+            *off = u32(ent);
+            *len = u32(ent + 4);
             return *len != 0;
         }
     }
@@ -168,9 +183,11 @@ static void pack_close(void)
     if (s_f) fclose(s_f);
     s_f = NULL;
     heap_caps_free(s_ranges);
-    heap_caps_free(s_index);
     s_ranges = NULL;
-    s_index = NULL;
+    if (s_idx_lock) xSemaphoreTake(s_idx_lock, portMAX_DELAY);
+    if (s_idx_f) fclose(s_idx_f);
+    s_idx_f = NULL;
+    if (s_idx_lock) xSemaphoreGive(s_idx_lock);
     s_nranges = 0;
 }
 
@@ -195,8 +212,10 @@ static bool pack_open(const char *path)
     s_nranges = u16(h + 14);
     uint32_t rt = u32(h + 16), io = u32(h + 20), n = u32(h + 24);
     s_ranges = heap_caps_malloc(sizeof(range_t) * s_nranges, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    s_index = heap_caps_malloc((size_t)n * 8, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!s_ranges || !s_index || fseek(s_f, (long)rt, SEEK_SET)) {
+    if (!s_idx_lock) s_idx_lock = xSemaphoreCreateMutex();
+    s_idx_f = fopen(path, "rb");
+    s_idx_off = io;
+    if (!s_ranges || !s_idx_lock || !s_idx_f || fseek(s_f, (long)rt, SEEK_SET)) {
         pack_close();
         return false;
     }
@@ -208,10 +227,6 @@ static bool pack_open(const char *path)
         }
         s_ranges[i] = (range_t){ .z = r[0], .x0 = u32(r + 4), .y0 = u32(r + 8), .w = u16(r + 12), .h = u16(r + 14),
                                  .first = u32(r + 16) };
-    }
-    if (fseek(s_f, (long)io, SEEK_SET) || fread(s_index, 8, n, s_f) != n) {
-        pack_close();
-        return false;
     }
     ESP_LOGI(TAG, "%s: z%d-%d, %u tiles", path, s_zmin, s_zmax, (unsigned)n);
     return true;
@@ -878,6 +893,13 @@ void muse_map_build(lv_obj_t *page)
     s_direct = s_pressed = false;
     s_zoom_dz = 0;
     s_pinch = 0;
+    /* The home pages' pictures (muse_scroll) go first: the tiles and a
+     * route need the PSRAM, and they were only let go on the next frame,
+     * after the tiles had found too little. Then a route's memory, in one
+     * piece, leaving room for the tiles a view needs. */
+    ESP_LOGI(TAG, "opening: %u KB PSRAM free (%u KB in one piece)", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
+             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) / 1024));
+    muse_scroll_pause(true);
     /* Where you are picks the region (GPS, else the Wi-Fi fix, else the
      * weather's place). */
     double here_lat = 0, here_lon = 0;
@@ -890,6 +912,9 @@ void muse_map_build(lv_obj_t *page)
         have = true;
     }
     const bool pack = pick_pack(s_night, have, here_lat, here_lon);
+    /* The pack's open: a route's memory now, in one piece, from what's
+     * left beyond the tiles a view needs (muse_nav_reserve). */
+    if (pack) muse_nav_reserve((size_t)MIN_SLOTS * TILE * TILE * 2);
     /* Tile slots: up to SLOTS while SLOT_RESERVE stays free (a route needs
      * room too), and never fewer than a view needs. */
     s_nslots = 0;

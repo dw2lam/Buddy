@@ -131,7 +131,10 @@ static bool locate(double *lat, double *lon, char *name, size_t n, bool *gps)
         *lat = la;
         *lon = lo;
         *gps = true;
-        if (s->ip.valid && km_between(la, lo, s->ip.lat, s->ip.lon) < NAME_KM) {
+        const char *named = s_cfg.location_name ? s_cfg.location_name() : NULL;
+        if (named && named[0]) {
+            snprintf(name, n, "%s", named);
+        } else if (s->ip.valid && km_between(la, lo, s->ip.lat, s->ip.lon) < NAME_KM) {
             snprintf(name, n, "%s", s->ip.name);
         }
         return true;

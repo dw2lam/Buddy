@@ -83,16 +83,27 @@ static void paint(void)
     }
 }
 
+static volatile int s_torch_level;   /* 0 off, else the brightness it's at */
+
 static void on_torch_tap(lv_event_t *e)
 {
     (void)e;
     lv_obj_delete(s_torch);
     s_torch = NULL;
+    s_torch_level = 0;
     muse_ui_brightness_override(-1);
 }
 
-static void torch_on(void)
+static void torch_on_at(int pct);
+static void torch_on(void) { torch_on_at(100); }
+
+static void torch_on_at(int pct)
 {
+    if (s_torch) {   /* already on: only the brightness changes */
+        s_torch_level = pct;
+        muse_ui_brightness_override(pct);
+        return;
+    }
     /* The whole screen white at full brightness; a tap anywhere ends it. */
     s_torch = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(s_torch);
@@ -101,7 +112,40 @@ static void torch_on(void)
     lv_obj_set_style_bg_opa(s_torch, LV_OPA_COVER, 0);
     lv_obj_add_flag(s_torch, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(s_torch, on_torch_tap, LV_EVENT_CLICKED, NULL);
-    muse_ui_brightness_override(100);
+    s_torch_level = pct;
+    muse_ui_brightness_override(pct);
+}
+
+/* -1: nothing asked; else the level asked for (0 off). */
+static volatile int s_torch_req = -1;
+
+void muse_quick_torch_request(int pct)
+{
+    s_torch_req = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+    muse_state_poke();   /* wakes the screen, so the next frame does it */
+}
+
+int muse_quick_torch_level(void) { return s_torch_level; }
+
+void muse_quick_poll(void)
+{
+    int req = s_torch_req;
+    if (req >= 0) {
+        s_torch_req = -1;
+        if (req == 0) {
+            if (s_torch) on_torch_tap(NULL);
+        } else {
+            torch_on_at(req);
+        }
+    }
+    if (s_torch) {
+        static int64_t poked;
+        int64_t now = lv_tick_get();
+        if (now - poked > 5000) {   /* a torch doesn't doze off */
+            poked = now;
+            muse_state_poke();
+        }
+    }
 }
 
 /* The torch on, or off if it's on (Settings › Buttons can map it). */

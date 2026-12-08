@@ -12,7 +12,7 @@
 static const char *TAG = "link.wifi_opts";
 
 #define KEY "wifi_opts"
-#define JSON_MAX 1024
+#define JSON_MAX 2048
 
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static wifi_opts_t s_opts[WIFI_OPTS_MAX];
@@ -26,7 +26,7 @@ static void defaults(const char *ssid, wifi_opts_t *out) {
 }
 
 static bool is_default(const wifi_opts_t *o) {
-    return o->auto_join && !o->manual_ip && !o->ip[0] && !o->mask[0] && !o->gw[0] && !o->dns[0];
+    return o->auto_join && !o->manual_ip && !o->ip[0] && !o->mask[0] && !o->gw[0] && !o->dns[0] && !o->identity[0];
 }
 
 static void copy_str(cJSON *item, const char *name, char *out, size_t cap) {
@@ -53,6 +53,7 @@ void wifi_opts_init(void) {
             copy_str(item, "nm", o->mask, sizeof(o->mask));
             copy_str(item, "gw", o->gw, sizeof(o->gw));
             copy_str(item, "dns", o->dns, sizeof(o->dns));
+            copy_str(item, "id", o->identity, sizeof(o->identity));
         }
         cJSON_Delete(root);
     }
@@ -132,6 +133,7 @@ bool wifi_opts_save(void) {
         if (copy[i].mask[0]) cJSON_AddStringToObject(item, "nm", copy[i].mask);
         if (copy[i].gw[0]) cJSON_AddStringToObject(item, "gw", copy[i].gw);
         if (copy[i].dns[0]) cJSON_AddStringToObject(item, "dns", copy[i].dns);
+        if (copy[i].identity[0]) cJSON_AddStringToObject(item, "id", copy[i].identity);
     }
     char *text = root ? cJSON_PrintUnformatted(root) : NULL;
     cJSON_Delete(root);
