@@ -14,7 +14,7 @@ base/       Exact upstream Muse firmware, never edited (see base/BASE.md)
 firmware/   Prebuilt base image
 gadgets/
   tamagotchi/    This gadget: base.patch and overlay/ on top of base
-hardware/   Case CAD (STEP), print files and renders
+cad/        The case: STEP, print files, build guide and renders
 simulator/  Run the gadget's firmware on a Mac, in a window drawn like the case
 scripts/    Set up, build, flash, save
 ```
@@ -43,32 +43,35 @@ touch the glass with the mouse or trackpad, click or hold A, B, C, PWR and BOOT,
 and type into text fields with the keyboard. A control panel sets battery, USB,
 Wi-Fi, GPS and the mic. See [simulator/README.md](simulator/README.md).
 
+## Screens
+
+<p align="center"><img src="docs/images/screens/avatars.png" width="720" alt="The 13 avatars: Orb, Cushion, Puff, Bloom, Spark, Bean, Wisp, Kit, Bot, Hex, Drip, Muse and Dot"></p>
+
+Pick an avatar by holding the face, or in Settings › Appearance. Each one shows
+its mood and reacts when you tap it.
+
+<p align="center"><img src="docs/images/screens/care.png" width="320" alt="Care: the buddy in the middle, ringed by lights, food, water, play, bath and medicine"></p>
+
+**Care** is how you look after your buddy. Its status sits at the top, and the
+buttons around it are lights, food, water, play, bath and medicine. A button
+lights up in its colour when that need is taken care of.
+
 ## Case and CAD
 
-![The case going together](hardware/images/assemble.gif)
+![The case going together](cad/images/assemble.gif)
 
-The case is a clear PETG shell around the Waveshare ESP32-S3 AMOLED 1.75 board,
-the battery, the speaker and the GPS. It is 66.9 x 78.2 x 32 mm and has a silver
-MagSafe ring on the back. Everything is in [`hardware/`](hardware):
-
-| | Files |
-| --- | --- |
-| `cad/` | STEP for every printed part: `front_shell`, `back_shell`, `frame`, `button_cradle`, `button_caps` (plus a spare), `plunger_boot`, `plunger_pwr`, `bed` and `magsafe_ring` |
-| `print/` | Bambu Studio files for the X2D in PETG on Textured PEI: `buddy.gcode.3mf` (all parts, sliced), `buddy_project.3mf` (the project, with per-part supports), and `buddy_buttons` and `buddy_plungers` for reprinting the small parts |
-
-<p align="center"><img src="hardware/images/exploded_labeled.jpg" width="560" alt="Exploded view with every part labelled"></p>
-
-The front shell prints face up with tree supports from the build plate only.
-Hardware: 6 x M2 x 10 bolts hold the board frame, and 2 x M2 x 12 screws hold the
-back cover.
+A clear PETG case around the Waveshare board, the battery, the speaker and the
+GPS: 66.9 × 78.2 × 32 mm, with a steel MagSafe ring on the back. Everything is in
+[`cad/`](cad): STEP for every part, the Bambu X2D print files, and a
+[step-by-step build guide](cad/README.md).
 
 | | |
 | --- | --- |
-| ![On jeans](hardware/images/jeans.jpg) | ![Back on stone](hardware/images/back_stone.jpg) |
-| ![Park table](hardware/images/park_table.jpg) | ![Standing on a ledge](hardware/images/standing_ledge.jpg) |
-| ![Brutalist](hardware/images/brutalist_y2k.jpg) | |
+| ![On jeans](cad/images/jeans.jpg) | ![Back on stone](cad/images/back_stone.jpg) |
+| ![Park table](cad/images/park_table.jpg) | ![Standing on a ledge](cad/images/standing_ledge.jpg) |
+| ![Brutalist](cad/images/brutalist_y2k.jpg) | |
 
-![Lineup](hardware/images/lineup.jpg)
+![Lineup](cad/images/lineup.jpg)
 
 ## Latest changes
 
